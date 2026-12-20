@@ -1,4 +1,5 @@
 import json
+
 from .models import ScenarioPlan
 from .provider import OpenRouterClient
 

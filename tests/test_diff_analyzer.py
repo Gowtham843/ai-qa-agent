@@ -1,4 +1,5 @@
 import pytest
+
 from ai_qa_agent.diff_analyzer import changed_paths, summarize_diff
 
 

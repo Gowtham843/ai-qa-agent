@@ -3,6 +3,42 @@ from .models import QAReport
 
 def render_report(report: QAReport) -> str:
     lines = [f"# {report.title}", "", report.summary, ""]
+
+    if report.plan is not None or report.planning_source:
+        lines += ["## Test planning", ""]
+        if report.planning_source:
+            lines.append(f"- **Planning source:** {report.planning_source}")
+        lines += [
+            f"- **Scenarios planned:** {report.scenario_count_planned}",
+            f"- **Scenarios executed:** {report.scenario_count_executed}",
+            f"- **Scenarios not executed:** {report.scenario_count_not_executed}",
+            "",
+        ]
+        if report.plan is not None:
+            lines.append(report.plan.summary)
+            lines.append("")
+            for index, scenario in enumerate(report.plan.scenarios, start=1):
+                lines.append(f"### {index}. {scenario.title}")
+                lines.append(f"- **Type:** {scenario.scenario_type}")
+                lines.append(f"- **Rationale:** {scenario.rationale}")
+                lines.append("")
+
+    if report.suite_summary is not None:
+        suite = report.suite_summary
+        lines += [
+            "## Trusted test suite",
+            "",
+            f"- **Suite ran:** {suite.suite_ran}",
+            f"- **Tests executed:** {suite.executed}",
+            f"- **Tests passed:** {suite.passed}",
+            f"- **Tests failed:** {suite.failed}",
+            f"- **Tests not executed:** {suite.not_executed}",
+            f"- **Timed out:** {suite.timed_out}",
+            "",
+        ]
+        if suite.note:
+            lines += [f"_Note: {suite.note}_", ""]
+
     if report.execution is None:
         lines += ["## Test execution", "", "Not executed. No test result is available.", ""]
     else:

@@ -14,6 +14,6 @@ def test_executor_captures_failure():
 
 
 def test_executor_handles_timeout():
-    result = run_tests(["python", "-c", "import time; time.sleep(1)"], timeout_seconds=0.1)
+    result = run_tests(["python", "-c", "import time; time.sleep(2)"], timeout_seconds=1)
     assert result.timed_out
     assert not result.passed

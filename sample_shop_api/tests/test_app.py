@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+
 from sample_shop_api.app import app
 
 client = TestClient(app)
