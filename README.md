@@ -2,7 +2,7 @@
 
 An open-source QA assistant for pull requests. The intended workflow is: inspect a diff, plan test scenarios, execute trusted tests, and publish a report based on real runner evidence.
 
-**Status: Phase 1 pipeline.** A deterministic end-to-end path runs without an OpenRouter API key. PR automation, AI planning in CI, sandboxed generated-test execution, Playwright/Appium demos, and LangGraph orchestration are not implemented yet.
+**Status: Phase 1 pipeline + Web QA engine (Day 1).** A deterministic end-to-end path runs without an OpenRouter API key. An optional Playwright engine runs deterministic, declarative web scenarios in headless Chromium. PR automation, AI planning, sandboxed generated-test execution, mobile testing and LangGraph orchestration are not implemented yet.
 
 ## Phase 1 pipeline
 
@@ -50,12 +50,84 @@ Exit code is `0` when the trusted suite passes, `1` when it fails or times out.
 - Optional OpenRouter planning wired into `run_qa()`
 - Generated test code execution
 - Sandboxed execution of untrusted PR code
-- Playwright, Appium, LangGraph
+- AI-planned web scenarios, web results in `qa_report.md`
+- Appium/mobile testing, LangGraph
+
+## Web QA engine (Day 1, optional)
+
+Runs declarative web scenarios in headless Chromium and records per-step evidence.
+Scenarios are validated data, never code: each step is one of `goto`, `click`, `fill`,
+`expect_text`, `expect_visible`, `expect_status`. No scenario field is ever evaluated as
+Python, JavaScript or shell.
+
+| Module | Role |
+| --- | --- |
+| `models.py` | `WebStep`, `WebScenario`, `WebStepResult`, `WebScenarioResult` with field and length limits (25 steps per scenario, absolute http(s) URLs only) |
+| `web_offline_planner.py` | Deterministic checks for one page: loads with status 200, has a title, expected texts visible, important elements visible |
+| `web_policy.py` | Allowed-origin list plus a block on cloud metadata and private/internal addresses; loopback only with `allow_localhost` |
+| `web_executor.py` | Runs scenarios in Playwright with navigation, action and scenario timeouts; screenshots on failure; console errors; blocked requests |
+| `web_cli.py` | `python -m ai_qa_agent.web_cli`, writes `web_results.json` and screenshots |
+
+`expect_text` with selector `title` checks the document title. Without `text` it checks
+that the element (or title) is not empty. `expect_status` checks the status of the latest
+main-frame document response (from `goto` or a form submission).
+
+### Install (optional extra)
+
+Playwright is not needed for Phase 1. To use the web engine:
+
+```bash
+pip install -e ".[dev,web]"
+python -m playwright install chromium
+# Linux only, if Chromium fails to start because system libraries are missing:
+python -m playwright install --with-deps chromium
+```
+
+Without the extra, browser tests are skipped and everything else works as before.
+
+### Run the demo
+
+Terminal 1, start the sample shop (HTML pages at `/`, `/shop/products/{id}`, checkout form):
+
+```bash
+uvicorn sample_shop_api.app:app --host 127.0.0.1 --port 8000
+```
+
+Terminal 2, run the offline web plan plus the example checkout scenarios:
+
+```bash
+python -m ai_qa_agent.web_cli \
+  --url http://127.0.0.1:8000/ \
+  --allow-localhost \
+  --expect-title "Sample Shop" \
+  --expect-text "Welcome to the demo store." \
+  --selector "[data-testid=product-list]" \
+  --scenarios examples/sample_shop_checkout.json \
+  --output-dir qa_output/web
+```
+
+Results go to `qa_output/web/web_results.json`; failure screenshots go to
+`qa_output/web/screenshots/`. Exit code: `0` all passed, `1` any failed, `2` setup or
+input error. To see a failure with a screenshot, add `--selector "#missing"`.
+
+The browser may only contact the origins given with `--allowed-origin` (default: the
+origin of `--url`). `--allow-localhost` is required for a local app, because loopback is
+blocked by default.
+
+### Web security notes
+
+The web engine is **not** a security sandbox. It blocks requests (including redirect hops)
+to origins outside the allow-list, cloud metadata endpoints, and private/internal
+addresses, but: DNS is resolved separately by the guard and by Chromium (no full
+DNS-rebinding protection); redirects inside web workers are not checked; the tested
+site's own JavaScript runs; Chromium's OS sandbox is off by default (Playwright's
+default). Only point it at applications you are willing to load in a browser. See
+`docs/SECURITY.md`.
 
 ## Quick start (development)
 
 ```bash
-pytest
+pytest                      # browser tests run only if the [web] extra and Chromium are installed
 ruff check src tests sample_shop_api
 ```
 

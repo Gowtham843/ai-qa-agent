@@ -15,4 +15,18 @@ Before PR automation is enabled:
 - Require human review before generated tests are run in any privileged environment.
 - Do not permit AI auto-approval or auto-merge.
 
+## Web executor (Day 1)
+
+`web_executor.py` interprets six declarative actions only and never evaluates scenario data
+as code. It restricts browser requests to an explicit origin allow-list, checks redirect
+hops through a CDP `Fetch` session, and blocks cloud metadata and private/internal
+addresses (loopback only with explicit opt-in). It is **not** a sandbox:
+
+- The guard and Chromium resolve DNS separately, so DNS rebinding is not fully prevented.
+- Requests and redirects made by web workers, and the first request of a popup, are covered
+  only by Playwright routing (no redirect-hop check).
+- The target site's own JavaScript runs in the browser.
+- Chromium's OS-level sandbox is off by default (`chromium_sandbox=False`, Playwright's
+  default, needed in many containers).
+
 Do not claim sandboxing until it exists and has been tested.

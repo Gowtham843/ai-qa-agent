@@ -1,0 +1,24 @@
+[
+  {
+    "name": "Checkout a keyboard",
+    "description": "Buy two keyboards through the HTML form and see the confirmation.",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/products/1"},
+      {"action": "expect_status", "status": 200},
+      {"action": "expect_text", "selector": "[data-testid=product-name]", "text": "Keyboard"},
+      {"action": "fill", "selector": "#quantity", "value": "2"},
+      {"action": "click", "selector": "#checkout-button"},
+      {"action": "expect_status", "status": 200},
+      {"action": "expect_text", "selector": "[data-testid=order-status]", "text": "Order confirmed"},
+      {"action": "expect_text", "selector": "[data-testid=order-total]", "text": "$99.98"}
+    ]
+  },
+  {
+    "name": "Out-of-stock product cannot be bought",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/products/2"},
+      {"action": "expect_text", "selector": "[data-testid=product-stock]", "text": "Out of stock"},
+      {"action": "expect_visible", "selector": "#checkout-button:disabled"}
+    ]
+  }
+]
