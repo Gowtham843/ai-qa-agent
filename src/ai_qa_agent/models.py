@@ -1,4 +1,5 @@
 from enum import StrEnum
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -19,6 +20,9 @@ class ScenarioType(StrEnum):
 
 
 class TestScenario(BaseModel):
+    # Named "Test..." for the domain, not a pytest test class; tell pytest not to collect it.
+    __test__: ClassVar[bool] = False
+
     title: str = Field(min_length=3, max_length=160)
     scenario_type: ScenarioType
     rationale: str = Field(min_length=3)
@@ -33,6 +37,9 @@ class ScenarioPlan(BaseModel):
 
 
 class TestExecutionResult(BaseModel):
+    # Named "Test..." for the domain, not a pytest test class; tell pytest not to collect it.
+    __test__: ClassVar[bool] = False
+
     command: list[str]
     exit_code: int | None
     stdout: str
@@ -45,12 +52,23 @@ class TestExecutionResult(BaseModel):
 
 
 class SuiteTestSummary(BaseModel):
-    """Counts from an actual trusted test command run."""
+    """
+    Counts from an actual trusted test command run.
+
+    ``total = passed + failed + errors + skipped``. ``executed`` counts tests that ran
+    (passed, failed or errored); skipped tests did not run and are counted separately.
+    ``failed`` is test failures only; ``errors`` are pytest errors (for example in
+    fixtures or collection). ``not_executed`` equals ``skipped`` and is kept for
+    compatibility with earlier reports.
+    """
 
     executed: int = Field(ge=0)
     passed: int = Field(ge=0)
     failed: int = Field(ge=0)
     not_executed: int = Field(ge=0)
+    errors: int = Field(default=0, ge=0)
+    skipped: int = Field(default=0, ge=0)
+    total: int = Field(default=0, ge=0)
     suite_ran: bool = False
     timed_out: bool = False
     note: str | None = None

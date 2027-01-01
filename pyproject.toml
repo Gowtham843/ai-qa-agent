@@ -22,6 +22,8 @@ where = ["src"]
 testpaths = ["tests", "sample_shop_api/tests"]
 pythonpath = ["."]
 addopts = "-ra"
+# Domain classes named "Test..." must opt out of collection (__test__ = False); fail if not.
+filterwarnings = ["error::pytest.PytestCollectionWarning"]
 
 [tool.ruff]
 line-length = 100
