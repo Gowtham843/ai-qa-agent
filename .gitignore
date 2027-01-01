@@ -15,3 +15,5 @@ build/
 .idea/
 .vscode/
 .DS_Store
+# Generated QA reports and screenshots: may contain page content or URLs.
+qa_output/
