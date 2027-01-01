@@ -93,6 +93,17 @@ Promise.allSettled([
   p.textContent='API calls finished';document.body.appendChild(p);});
 </script></body></html>"""
 
+# Buttons that start API calls with different timing and outcomes (test-only page).
+_API_TIMING_PAGE = """<!DOCTYPE html><html><head><title>API timing</title></head><body>
+<button id="slow" onclick="fetch('/test/api/slow', {method: 'POST'})">slow</button>
+<button id="fast" onclick="fetch('/test/api/ok')">fast</button>
+<button id="fail" onclick="fetch('/test/api/error')">fail</button>
+<button id="hang" onclick="fetch('/test/api/hang')">hang</button>
+<button id="long" onclick="fetch('/test/api/ok?' + 'x'.repeat(700) + '=1')">long</button>
+<button id="delayed-fail"
+  onclick="setTimeout(function () { fetch('/test/api/error'); }, 200)">delayed fail</button>
+</body></html>"""
+
 _ISOLATION_PAGE = """<!DOCTYPE html><html><head><title>Isolation {name}</title></head><body>
 <script>fetch('/test/api/only-{name}').then(function(){const p=document.createElement('p');
 p.textContent='done {name}';document.body.appendChild(p);});</script></body></html>"""
@@ -129,6 +140,15 @@ def _add_api_routes(test_app: FastAPI) -> None:
     @test_app.get("/test/api/only-{name}")
     def api_only(name: str):
         return {"name": name}
+
+    @test_app.get("/test/api-timing", response_class=HTMLResponse)
+    def api_timing_page():
+        return _API_TIMING_PAGE
+
+    @test_app.get("/test/api/hang")
+    async def api_hang():
+        await asyncio.sleep(3)
+        return {"late": True}
 
 
 @pytest.fixture()

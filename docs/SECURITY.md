@@ -29,8 +29,9 @@ the timeout, full access to your files and network. Only run it on trusted code.
 
 ## Browser engine
 
-`web_executor.py` interprets seven declarative actions only (`goto`, `click`, `fill`,
-`expect_text`, `expect_visible`, `expect_status`, `scroll`) and never evaluates scenario
+`web_executor.py` interprets nine declarative actions only (`goto`, `click`, `fill`,
+`expect_text`, `expect_visible`, `expect_status`, `scroll`, `expect_api_call`,
+`expect_no_failed_api_calls`) and never evaluates scenario
 data as code; `scroll` uses native mouse-wheel input. Browser requests are limited to an
 explicit origin allow-list, redirect hops are checked through a CDP `Fetch` session, and
 cloud metadata and private/internal addresses are blocked (loopback only with explicit
@@ -55,6 +56,16 @@ and token-like path segments are redacted, and the same URL redaction is applied
 Residual risks: short secrets in path segments are not detected; parameter names are kept;
 text a page writes to the console is stored apart from URLs; screenshots show whatever the
 page displayed. Treat `qa_output/` (gitignored) as potentially sensitive.
+
+## API assertions
+
+`expect_api_call` and `expect_no_failed_api_calls` only read the monitor's recorded,
+redacted metadata (method, redacted URL, status, timing). They do not read headers or
+bodies, do not intercept or change requests, and do not add network access: a call to an
+origin outside the allow-list is still blocked and is reported as a failure. Path patterns
+use a simple wildcard matcher (no regular expressions, at most 10 `*`, 300 characters), so
+a pattern cannot cause catastrophic backtracking. Step `evidence` is built from the same
+redacted metadata.
 
 ## Optional AI planning
 

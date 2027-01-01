@@ -81,7 +81,8 @@ planning notes only; they are not executed individually.
 
 Runs declarative web scenarios in headless Chromium and records evidence for every step.
 Scenarios are validated data, never code. Each step is one of `goto`, `click`, `fill`,
-`expect_text`, `expect_visible`, `expect_status`, `scroll`; no field is ever evaluated as
+`expect_text`, `expect_visible`, `expect_status`, `scroll`, `expect_api_call`,
+`expect_no_failed_api_calls`; no field is ever evaluated as
 Python, JavaScript or shell.
 
 ### Run the demo
@@ -129,6 +130,8 @@ credentials. Fields an action does not use are rejected.
 | `expect_visible` | `selector` | Element is visible |
 | `expect_status` | `status` | Status of the latest main-frame document response (`goto` or a form submission) |
 | `scroll` | `direction`, `amount`, `selector` (optional) | Mouse-wheel scroll, see below |
+| `expect_api_call` | `path`; optional `method`, `status` or `status_class`, `max_duration_ms`, `since` | A matching API call happened, see [API assertions](#api-assertions) |
+| `expect_no_failed_api_calls` | optional `min_status`, `ignore_blocked` | No API call in the scenario failed, see [API assertions](#api-assertions) |
 
 **Scroll** takes a `direction` (`up`, `down`, `left`, `right`) and an `amount` in pixels
 (integer, 1 to 5000). With a `selector`, it scrolls inside that element. It uses
@@ -174,12 +177,79 @@ per scenario (extra ones are counted in `api_requests_dropped`). `duration_ms` r
 Playwright's request event to its finished/failed event, so it includes browser and guard
 overhead; it is not server timing.
 
+### API assertions
+
+API calls are the page's `fetch` and `XMLHttpRequest` requests (Playwright resource types
+`fetch` and `xhr`). Page navigations and HTML form submissions, scripts, images,
+stylesheets, fonts, media, beacons (`navigator.sendBeacon`), EventSource streams and
+WebSockets are not API calls. Assertions only read the recorded, redacted call metadata
+(method, redacted URL, status, timing); they never read headers or bodies and never change
+requests.
+
+**`expect_api_call`** waits (up to the action timeout) for a finished call that matches:
+
+| Field | Meaning |
+| --- | --- |
+| `path` (required) | Path pattern, starting with `/`. `*` matches any characters within one segment (`/products/*` matches `/products/1`, not `/products/1/reviews`). No regex, no query string. Token-like segments are recorded as `[REDACTED]`; match them with `*`. |
+| `method` | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS` |
+| `status` / `status_class` | Exact status (`409`) or class (`1xx` ... `5xx`); not both. If neither is given, any HTTP response matches. A network failure never matches. |
+| `max_duration_ms` | The call must finish within this time (1 to 120000) |
+| `since` | `last_action` (default) or `scenario` |
+
+`since: last_action` is defined precisely:
+
+1. Just before each `goto`, `click`, `fill` or `scroll` runs, the executor records the
+   current time. That moment opens the window.
+2. A call belongs to the window if **the browser started it** at or after that moment
+   (Chromium's own request start time). When it finishes, or how late its event reaches
+   the executor, does not matter. So a slow call from an earlier action is never counted
+   for a later action.
+3. After each of those actions the executor waits until no new API call has started for
+   100 ms (at most 1 s), so calls an action triggers immediately start inside its own
+   window.
+4. Calls started later than that (debounced, timer-driven) fall into the window of
+   whichever action starts next. To pin such a call to its action, put `expect_api_call`
+   directly after the triggering action, before any other `goto`/`click`/`fill`/`scroll`.
+
+**`expect_no_failed_api_calls`** checks every call since the scenario started. A call
+fails if it got a status at or above `min_status` (default `500`, allowed `400` to `599`)
+or got no usable response (connection refused, aborted, or blocked by the network guard;
+set `ignore_blocked: true` to exclude guard blocks). Before judging, it waits until no
+call is in flight and none has started for 300 ms, up to the action timeout. It fails if
+calls are still in flight at the timeout, or if calls were dropped because the 200-record
+limit was reached. **Place it at the end of a scenario** (after the steps that wait for the
+page to finish) when checking the whole scenario: calls that start after it runs are not
+checked.
+
+**HTTP status is not business success.** A `2xx` only says the server answered without an
+HTTP error; response bodies are not read. Assert the business outcome separately through
+the page, for example with `expect_text`, as in `examples/sample_shop_api_assertions.json`:
+
+```json
+{"action": "click", "selector": "#buy"},
+{"action": "expect_api_call", "method": "POST", "path": "/checkout", "status_class": "2xx"},
+{"action": "expect_text", "selector": "#api-result", "text": "Order accepted"},
+{"action": "expect_no_failed_api_calls"}
+```
+
+Run the API examples against the sample shop (started as in [Run the demo](#run-the-demo)):
+
+```bash
+python -m ai_qa_agent.web_cli --url http://127.0.0.1:8000/shop/api-demo --allow-localhost \
+  --scenarios examples/sample_shop_api_assertions.json --output-dir qa_output/web
+```
+
+Passing API assertion steps record `evidence` in the report, built only from redacted
+metadata, for example
+`matched #0 POST http://127.0.0.1:8000/checkout -> 200 in 12 ms`. Failing steps list the
+nearest calls that were seen instead.
+
 ### Reports and screenshots
 
-`<output-dir>/web_results.json` (schema `1.1`):
+`<output-dir>/web_results.json` (schema `1.2`; `1.2` added the optional step `evidence`):
 
 ```text
-schema_version      "1.1"
+schema_version      "1.2"
 report_type         "web_qa"
 run_id              random hex ID for this run
 generated_at        UTC timestamp
@@ -194,7 +264,7 @@ results[]           one entry per scenario:
   scenario_id, name, status, duration_ms, final_url, error
   failure           first failed step: step_index, action, error, screenshot_path (or null)
   steps[]           index, action, status (passed/failed/not_executed), error,
-                    duration_ms, screenshot_path
+                    duration_ms, screenshot_path, evidence (API assertions only)
   api_requests[]    records as shown above
   console_errors[], blocked_requests[], screenshot_path, api_requests_dropped
 ```
@@ -303,10 +373,11 @@ Details, and how to report a vulnerability, are in [`docs/SECURITY.md`](docs/SEC
 | `web_policy.py` | Origin allow-list and private/metadata address blocking |
 | `web_executor.py` | Runs web scenarios in Playwright |
 | `web_network_monitor.py` | Passive fetch/XHR monitoring with redaction |
+| `web_api_assertions.py` | Matching rules for `expect_api_call` / `expect_no_failed_api_calls` |
 | `web_offline_planner.py` | Deterministic page checks |
 | `web_report.py`, `web_cli.py` | `web_results.json` and the browser CLI |
 | `sample_shop_api/` | Deterministic demo app (JSON API + HTML pages) |
-| `examples/` | Example scenario file |
+| `examples/` | Example scenario files (checkout flow, API assertions) |
 | `tests/` | Unit and browser tests |
 
 ## Principles

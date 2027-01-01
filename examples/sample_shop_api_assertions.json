@@ -1,0 +1,32 @@
+[
+  {
+    "name": "Product details load through the API",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/api-demo"},
+      {"action": "click", "selector": "#load-product"},
+      {"action": "expect_api_call", "method": "GET", "path": "/products/*", "status": 200, "max_duration_ms": 5000},
+      {"action": "expect_text", "selector": "#api-result", "text": "Product: Keyboard"}
+    ]
+  },
+  {
+    "name": "Checkout API accepts an in-stock order",
+    "description": "The HTTP 2xx and the visible confirmation are checked separately.",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/api-demo"},
+      {"action": "click", "selector": "#buy"},
+      {"action": "expect_api_call", "method": "POST", "path": "/checkout", "status_class": "2xx"},
+      {"action": "expect_text", "selector": "#api-result", "text": "Order accepted"},
+      {"action": "expect_no_failed_api_calls"}
+    ]
+  },
+  {
+    "name": "Out-of-stock order is rejected with 409",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/api-demo"},
+      {"action": "click", "selector": "#buy-out-of-stock"},
+      {"action": "expect_api_call", "method": "POST", "path": "/checkout", "status": 409},
+      {"action": "expect_text", "selector": "#api-result", "text": "Order rejected (409)"},
+      {"action": "expect_no_failed_api_calls"}
+    ]
+  }
+]

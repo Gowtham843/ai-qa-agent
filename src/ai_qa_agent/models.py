@@ -108,6 +108,10 @@ MAX_WEB_TEXT_LENGTH = 500
 MAX_WEB_STEPS_PER_SCENARIO = 25
 MAX_WEB_ERROR_LENGTH = 1000
 MAX_SCROLL_AMOUNT_PX = 5000
+MAX_API_PATH_PATTERN_LENGTH = 300
+MAX_API_PATH_WILDCARDS = 10
+MAX_API_DURATION_MS = 120_000
+MAX_WEB_EVIDENCE_LENGTH = 500
 
 _FORBIDDEN_SELECTOR_PREFIXES = ("internal:", "javascript:", "_react=", "_vue=")
 
@@ -120,6 +124,36 @@ class WebAction(StrEnum):
     EXPECT_VISIBLE = "expect_visible"
     EXPECT_STATUS = "expect_status"
     SCROLL = "scroll"
+    EXPECT_API_CALL = "expect_api_call"
+    EXPECT_NO_FAILED_API_CALLS = "expect_no_failed_api_calls"
+
+
+# Steps that act on the page. ``expect_api_call`` with ``since: last_action`` only
+# considers API calls that started after the most recent of these steps began.
+WEB_PAGE_ACTIONS = frozenset({"goto", "click", "fill", "scroll"})
+
+
+class ApiMethod(StrEnum):
+    GET = "GET"
+    POST = "POST"
+    PUT = "PUT"
+    PATCH = "PATCH"
+    DELETE = "DELETE"
+    HEAD = "HEAD"
+    OPTIONS = "OPTIONS"
+
+
+class ApiCallWindow(StrEnum):
+    LAST_ACTION = "last_action"  # calls that started after the latest goto/click/fill/scroll began
+    SCENARIO = "scenario"  # every call since the scenario started
+
+
+class ApiStatusClass(StrEnum):
+    INFORMATIONAL = "1xx"
+    SUCCESS = "2xx"
+    REDIRECT = "3xx"
+    CLIENT_ERROR = "4xx"
+    SERVER_ERROR = "5xx"
 
 
 class ScrollDirection(StrEnum):
@@ -129,7 +163,22 @@ class ScrollDirection(StrEnum):
     RIGHT = "right"
 
 
-_WEB_STEP_FIELDS = ("url", "selector", "value", "text", "status", "direction", "amount")
+_WEB_STEP_FIELDS = (
+    "url",
+    "selector",
+    "value",
+    "text",
+    "status",
+    "direction",
+    "amount",
+    "method",
+    "path",
+    "status_class",
+    "max_duration_ms",
+    "since",
+    "min_status",
+    "ignore_blocked",
+)
 
 # action -> (required fields, allowed fields)
 _WEB_ACTION_FIELDS: dict[WebAction, tuple[frozenset[str], frozenset[str]]] = {
@@ -143,7 +192,33 @@ _WEB_ACTION_FIELDS: dict[WebAction, tuple[frozenset[str], frozenset[str]]] = {
         frozenset({"direction", "amount"}),
         frozenset({"direction", "amount", "selector"}),
     ),
+    WebAction.EXPECT_API_CALL: (
+        frozenset({"path"}),
+        frozenset({"path", "method", "status", "status_class", "max_duration_ms", "since"}),
+    ),
+    WebAction.EXPECT_NO_FAILED_API_CALLS: (
+        frozenset(),
+        frozenset({"min_status", "ignore_blocked"}),
+    ),
 }
+
+
+def validate_api_path_pattern(pattern: str) -> str:
+    """
+    A path pattern matched against the *redacted* request path, one segment at a time.
+    ``*`` matches any characters within a single segment (never ``/``). No regex.
+    """
+    if not pattern.startswith("/"):
+        raise ValueError("path must start with '/'")
+    if _has_control_chars(pattern) or any(ch.isspace() for ch in pattern):
+        raise ValueError("path must not contain whitespace or control characters")
+    if "?" in pattern or "#" in pattern:
+        raise ValueError("path must not contain a query or fragment (query values are redacted)")
+    if "**" in pattern:
+        raise ValueError("'**' is not supported; '*' matches within one path segment")
+    if pattern.count("*") > MAX_API_PATH_WILDCARDS:
+        raise ValueError(f"path may contain at most {MAX_API_PATH_WILDCARDS} '*' wildcards")
+    return pattern
 
 
 def _has_control_chars(value: str) -> bool:
@@ -182,12 +257,28 @@ class WebStep(BaseModel):
     direction: ScrollDirection | None = None
     # Pixels. Strict so that booleans and numeric strings are rejected, not coerced.
     amount: int | None = Field(default=None, ge=1, le=MAX_SCROLL_AMOUNT_PX, strict=True)
+    # expect_api_call
+    method: ApiMethod | None = None
+    path: str | None = Field(default=None, min_length=1, max_length=MAX_API_PATH_PATTERN_LENGTH)
+    status_class: ApiStatusClass | None = None
+    max_duration_ms: int | None = Field(
+        default=None, ge=1, le=MAX_API_DURATION_MS, strict=True
+    )
+    since: ApiCallWindow | None = None
+    # expect_no_failed_api_calls
+    min_status: int | None = Field(default=None, ge=400, le=599, strict=True)
+    ignore_blocked: bool | None = Field(default=None, strict=True)
     description: str | None = Field(default=None, max_length=200)
 
     @field_validator("url")
     @classmethod
     def _check_url(cls, value: str | None) -> str | None:
         return None if value is None else validate_web_url(value)
+
+    @field_validator("path")
+    @classmethod
+    def _check_path(cls, value: str | None) -> str | None:
+        return None if value is None else validate_api_path_pattern(value)
 
     @field_validator("selector")
     @classmethod
@@ -221,6 +312,8 @@ class WebStep(BaseModel):
             raise ValueError(
                 f"action '{self.action}' does not accept: {', '.join(sorted(unexpected))}"
             )
+        if self.status is not None and self.status_class is not None:
+            raise ValueError("use either status or status_class, not both")
         return self
 
 
@@ -268,6 +361,10 @@ class ApiRequestRecord(BaseModel):
     failure: str | None = Field(default=None, max_length=300)
     blocked_by_policy: bool = False
     timestamp: str  # request start, ISO 8601 UTC
+    # Precise start time in epoch milliseconds, used to attribute calls to actions. From the
+    # browser's own request timing when available (every call that got an HTTP response),
+    # otherwise the time the request event reached us. Internal: excluded from reports.
+    started_at_ms: float | None = Field(default=None, exclude=True)
 
 
 class WebStepResult(BaseModel):
@@ -278,6 +375,9 @@ class WebStepResult(BaseModel):
     error: str | None = Field(default=None, max_length=MAX_WEB_ERROR_LENGTH)
     duration_ms: int = Field(default=0, ge=0)
     screenshot_path: str | None = None
+    # What satisfied an API assertion, e.g. "#3 POST http://h/checkout -> 201 in 85 ms".
+    # Built only from redacted request metadata.
+    evidence: str | None = Field(default=None, max_length=MAX_WEB_EVIDENCE_LENGTH)
 
 
 class WebScenarioResult(BaseModel):

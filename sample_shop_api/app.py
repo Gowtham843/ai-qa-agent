@@ -141,3 +141,38 @@ def _checkout_error(message: str, status_code: int) -> HTMLResponse:
         f'<p data-testid="order-error">{escape(message)}</p>',
         status_code=status_code,
     )
+
+
+# A page whose own script calls the JSON API above with fetch(), for demonstrating API
+# assertions. Deterministic: fixed data, no timers, and orders do not change stock.
+_API_DEMO_SCRIPT = """
+function show(text) { document.getElementById('api-result').textContent = text; }
+async function buy(productId) {
+  const response = await fetch('/checkout', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({product_id: productId, quantity: 1}),
+  });
+  show(response.ok ? 'Order accepted' : 'Order rejected (' + response.status + ')');
+}
+document.getElementById('load-product').addEventListener('click', async function () {
+  const response = await fetch('/products/1');
+  const product = await response.json();
+  show('Product: ' + product.name);
+});
+document.getElementById('buy').addEventListener('click', function () { buy(1); });
+document.getElementById('buy-out-of-stock').addEventListener('click', function () { buy(2); });
+"""
+
+
+@app.get("/shop/api-demo", response_class=HTMLResponse)
+def shop_api_demo():
+    return _page(
+        "API demo - Sample Shop",
+        "<h1>API demo</h1>"
+        '<button id="load-product" type="button">Load product</button>'
+        '<button id="buy" type="button">Buy 1 Keyboard</button>'
+        '<button id="buy-out-of-stock" type="button">Buy 1 Mouse</button>'
+        '<p id="api-result" data-testid="api-result">Nothing loaded yet.</p>'
+        f"<script>{_API_DEMO_SCRIPT}</script>",
+    )

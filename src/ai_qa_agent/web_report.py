@@ -21,7 +21,8 @@ from pydantic import BaseModel, Field
 
 from .models import ApiRequestOutcome, WebScenarioResult, WebStepStatus
 
-WEB_REPORT_SCHEMA_VERSION = "1.1"
+# 1.1: Day 2 (run ID, status, summary, API records). 1.2: optional ``evidence`` on steps.
+WEB_REPORT_SCHEMA_VERSION = "1.2"
 REPORT_FILENAME = "web_results.json"
 
 
