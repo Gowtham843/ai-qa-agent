@@ -267,3 +267,75 @@ def test_offline_plan_passes_against_demo_app(live_server, tmp_path):
     assert len(results) == 4
     assert all(r.passed for r in results), [r.model_dump() for r in results if not r.passed]
     assert not (tmp_path / "shots").exists() or not any((tmp_path / "shots").iterdir())
+
+
+# -- scroll (real browser; the test page's own script reports the scroll position) ---------
+
+
+def test_scroll_in_all_directions(live_server, tmp_path):
+    status = "#status"
+    result = _run_one(
+        _scenario(
+            "scroll page",
+            {"action": "goto", "url": f"{live_server}/test/scroll"},
+            {"action": "expect_text", "selector": status, "text": "v=top h=left"},
+            {"action": "scroll", "direction": "down", "amount": 800},
+            {"action": "expect_text", "selector": status, "text": "v=down"},
+            {"action": "scroll", "direction": "up", "amount": 5000},
+            {"action": "expect_text", "selector": status, "text": "v=top"},
+            {"action": "scroll", "direction": "right", "amount": 800},
+            {"action": "expect_text", "selector": status, "text": "h=right"},
+            {"action": "scroll", "direction": "left", "amount": 5000},
+            {"action": "expect_text", "selector": status, "text": "h=left"},
+        ),
+        _config(live_server, tmp_path),
+    )
+    assert result.passed, result.model_dump()
+
+
+def test_scroll_inside_an_element(live_server, tmp_path):
+    result = _run_one(
+        _scenario(
+            "scroll element",
+            {"action": "goto", "url": f"{live_server}/test/scroll"},
+            {"action": "scroll", "direction": "down", "amount": 300, "selector": "#box"},
+            {"action": "expect_text", "selector": "#box-status", "text": "box=down"},
+            {"action": "expect_text", "selector": "#status", "text": "v=top"},
+        ),
+        _config(live_server, tmp_path),
+    )
+    assert result.passed, result.model_dump()
+
+
+def test_scroll_on_missing_element_fails_with_screenshot(live_server, tmp_path):
+    result = _run_one(
+        _scenario(
+            "scroll missing",
+            {"action": "goto", "url": f"{live_server}/test/scroll"},
+            {"action": "scroll", "direction": "down", "amount": 100, "selector": "#nope"},
+        ),
+        _config(live_server, tmp_path, action_timeout_ms=400),
+    )
+    assert not result.passed
+    assert result.steps[1].status == WebStepStatus.FAILED
+    assert Path(result.screenshot_path).is_file()
+
+
+def test_blocked_urls_and_errors_are_redacted(live_server, tmp_path):
+    other = live_server.replace("127.0.0.1", "localhost")
+    result = _run_one(
+        _scenario(
+            "redacted errors",
+            {
+                "action": "goto",
+                "url": f"{live_server}/test/redirect-other-origin?token=SECRET-IN-URL",
+            },
+        ),
+        _config(live_server, tmp_path),
+    )
+    assert not result.passed
+    error = result.steps[0].error
+    assert "ERR_BLOCKED_BY_CLIENT" in error
+    assert "token=[REDACTED]" in error  # Playwright's message quotes the URL; it is redacted
+    assert "SECRET-IN-URL" not in result.model_dump_json()
+    assert any(entry.startswith(f"{other}/") for entry in result.blocked_requests)

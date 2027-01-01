@@ -22,6 +22,7 @@ def test_valid_steps_for_every_action():
         WebStep(action=WebAction.EXPECT_TEXT, selector="title"),
         WebStep(action=WebAction.EXPECT_VISIBLE, selector="main"),
         WebStep(action=WebAction.EXPECT_STATUS, status=404),
+        WebStep(action=WebAction.SCROLL, direction="down", amount=400),
     ]
     assert {s.action for s in steps} == set(WebAction)
 
@@ -127,3 +128,91 @@ def test_scenario_step_limits_and_first_step():
         WebScenario(name="no goto", steps=[check])
     with pytest.raises(ValidationError):
         WebScenario(name="x", steps=[GOTO])  # name too short
+
+
+# -- scroll --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("direction", ["up", "down", "left", "right"])
+def test_scroll_accepts_each_direction(direction):
+    step = WebStep.model_validate({"action": "scroll", "direction": direction, "amount": 300})
+    assert step.direction == direction and step.amount == 300
+
+
+def test_scroll_accepts_optional_selector_and_bounds():
+    WebStep.model_validate({"action": "scroll", "direction": "down", "amount": 1})
+    WebStep.model_validate({"action": "scroll", "direction": "down", "amount": 5000})
+    step = WebStep.model_validate(
+        {"action": "scroll", "direction": "up", "amount": 100, "selector": "#list"}
+    )
+    assert step.selector == "#list"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"action": "scroll", "direction": "diagonal", "amount": 100},
+        {"action": "scroll", "direction": "DOWN", "amount": 100},
+        {"action": "scroll", "direction": "down", "amount": 0},
+        {"action": "scroll", "direction": "down", "amount": -100},
+        {"action": "scroll", "direction": "down", "amount": 5001},
+        {"action": "scroll", "direction": "down", "amount": 10.5},
+        {"action": "scroll", "direction": "down", "amount": "500"},
+        {"action": "scroll", "direction": "down", "amount": True},
+        {"action": "scroll", "direction": "down", "amount": 100, "selector": "internal:x=1"},
+    ],
+)
+def test_scroll_rejects_invalid_values(data):
+    with pytest.raises(ValidationError):
+        WebStep.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"action": "scroll", "amount": 100},
+        {"action": "scroll", "direction": "down"},
+        {"action": "scroll"},
+    ],
+)
+def test_scroll_requires_direction_and_amount(data):
+    with pytest.raises(ValidationError, match="requires"):
+        WebStep.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"url": "https://a.example/"},
+        {"text": "x"},
+        {"value": "x"},
+        {"status": 200},
+    ],
+)
+def test_scroll_rejects_irrelevant_fields(extra):
+    with pytest.raises(ValidationError, match="does not accept"):
+        WebStep.model_validate({"action": "scroll", "direction": "down", "amount": 10, **extra})
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"action": "click", "selector": "#a", "direction": "down"},
+        {"action": "goto", "url": "https://a.example/", "amount": 100},
+    ],
+)
+def test_scroll_fields_are_rejected_on_other_actions(data):
+    with pytest.raises(ValidationError, match="does not accept"):
+        WebStep.model_validate(data)
+
+
+def test_scroll_rejects_script_fields():
+    with pytest.raises(ValidationError):
+        WebStep.model_validate(
+            {
+                "action": "scroll",
+                "direction": "down",
+                "amount": 10,
+                "script": "window.scrollBy(0,1)",
+            }
+        )

@@ -29,4 +29,19 @@ addresses (loopback only with explicit opt-in). It is **not** a sandbox:
 - Chromium's OS-level sandbox is off by default (`chromium_sandbox=False`, Playwright's
   default, needed in many containers).
 
+## API monitoring and reports (Day 2)
+
+`web_network_monitor.py` only listens to Playwright events; it cannot allow, delay or
+change a request, so the network guard above is unaffected. It never reads headers
+(`Authorization`, `Cookie`, `Set-Cookie`) or bodies. Query-parameter values, URL
+fragments and token-like path segments are redacted, and the same URL redaction is
+applied to `final_url`, blocked-request entries, step errors and console messages.
+
+Residual risks: short secrets in path segments are not detected; parameter names are
+kept; text a page writes to the console is stored apart from URLs. Treat
+`web_results.json` and screenshots (which show whatever the page displayed) as
+potentially sensitive.
+
+The `scroll` action uses native mouse-wheel input and evaluates no JavaScript.
+
 Do not claim sandboxing until it exists and has been tested.

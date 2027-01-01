@@ -1,13 +1,14 @@
 """Shared fixtures for browser tests: a real sample-app server and a browser check."""
 
 import asyncio
+import socket
 import threading
 import time
 from collections.abc import Iterator
 
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 
 def _build_test_app():
@@ -42,8 +43,99 @@ def _build_test_app():
     def console_error_page():
         return "<title>Console</title><p>hi</p><script>console.error('demo console error')</script>"
 
+    _add_scroll_routes(test_app)
+    _add_api_routes(test_app)
     test_app.mount("/", sample_app)
     return test_app
+
+
+_SCROLL_PAGE = """<!DOCTYPE html><html><head><title>Scroll</title><style>
+body{margin:0;width:4000px;height:4000px}
+#status{position:fixed;top:0;left:0;background:#fff}
+#box{position:fixed;top:60px;left:0;width:200px;height:100px;overflow:auto}
+</style></head><body>
+<div id="status">v=top h=left</div>
+<div id="box"><div style="height:2000px">box content</div></div>
+<div id="box-status" style="position:fixed;top:30px;left:0">box=top</div>
+<script>
+function update(){document.getElementById('status').textContent=
+  'v='+(window.scrollY>0?'down':'top')+' h='+(window.scrollX>0?'right':'left');}
+window.addEventListener('scroll',update);
+document.getElementById('box').addEventListener('scroll',function(e){
+  document.getElementById('box-status').textContent='box='+(e.target.scrollTop>0?'down':'top');});
+</script></body></html>"""
+
+
+def _add_scroll_routes(test_app: FastAPI) -> None:
+    @test_app.get("/test/scroll", response_class=HTMLResponse)
+    def scroll_page():
+        return _SCROLL_PAGE
+
+
+# The API page runs its own fixed script (part of the app under test, not scenario data).
+# The closed port for the connection-refused call comes from the page's query string.
+_API_PAGE = """<!DOCTYPE html><html><head><title>API page</title></head><body>
+<p>Loading API data</p><script>
+const closed = new URLSearchParams(location.search).get('closed');
+const blockedOrigin = location.origin.replace('127.0.0.1', 'localhost');
+function xhr(url){return new Promise(function(resolve){const r=new XMLHttpRequest();
+  r.open('GET',url);r.onloadend=resolve;r.send();});}
+Promise.allSettled([
+  fetch('/test/api/ok?token=secret-token-123&page=2',
+        {headers:{'Authorization':'Bearer sekrit-bearer-value'}}),
+  xhr('/test/api/error'),
+  fetch('/test/api/slow', {method:'POST', body:'password=hunter2'}),
+  fetch('/test/api/item/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlMTIz'),
+  closed ? fetch('http://127.0.0.1:' + closed + '/refused', {mode:'no-cors'}) : null,
+  fetch(blockedOrigin + '/test/api/ok?token=secret-token-123', {mode:'no-cors'}),
+]).then(function(){const p=document.createElement('p');p.id='done';
+  p.textContent='API calls finished';document.body.appendChild(p);});
+</script></body></html>"""
+
+_ISOLATION_PAGE = """<!DOCTYPE html><html><head><title>Isolation {name}</title></head><body>
+<script>fetch('/test/api/only-{name}').then(function(){const p=document.createElement('p');
+p.textContent='done {name}';document.body.appendChild(p);});</script></body></html>"""
+
+
+def _add_api_routes(test_app: FastAPI) -> None:
+    @test_app.get("/test/api-page", response_class=HTMLResponse)
+    def api_page():
+        response = HTMLResponse(_API_PAGE)
+        response.set_cookie("session", "supersecret-cookie-value")
+        return response
+
+    @test_app.get("/test/isolation/{name}", response_class=HTMLResponse)
+    def isolation_page(name: str):
+        return _ISOLATION_PAGE.replace("{name}", name if name in ("a", "b") else "x")
+
+    @test_app.get("/test/api/ok")
+    def api_ok():
+        return {"ok": True}
+
+    @test_app.get("/test/api/error")
+    def api_error():
+        return JSONResponse({"error": "boom"}, status_code=500)
+
+    @test_app.post("/test/api/slow")
+    async def api_slow():
+        await asyncio.sleep(0.4)
+        return {"slow": True}
+
+    @test_app.get("/test/api/item/{token}")
+    def api_item(token: str):
+        return {"item": "ok"}
+
+    @test_app.get("/test/api/only-{name}")
+    def api_only(name: str):
+        return {"name": name}
+
+
+@pytest.fixture()
+def closed_port() -> int:
+    """A local port with nothing listening (bound, then released)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 @pytest.fixture(scope="session")

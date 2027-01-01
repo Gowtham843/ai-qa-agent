@@ -1,7 +1,14 @@
 from enum import StrEnum
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 
 class ScenarioType(StrEnum):
@@ -82,6 +89,7 @@ MAX_WEB_SELECTOR_LENGTH = 300
 MAX_WEB_TEXT_LENGTH = 500
 MAX_WEB_STEPS_PER_SCENARIO = 25
 MAX_WEB_ERROR_LENGTH = 1000
+MAX_SCROLL_AMOUNT_PX = 5000
 
 _FORBIDDEN_SELECTOR_PREFIXES = ("internal:", "javascript:", "_react=", "_vue=")
 
@@ -93,9 +101,17 @@ class WebAction(StrEnum):
     EXPECT_TEXT = "expect_text"
     EXPECT_VISIBLE = "expect_visible"
     EXPECT_STATUS = "expect_status"
+    SCROLL = "scroll"
 
 
-_WEB_STEP_FIELDS = ("url", "selector", "value", "text", "status")
+class ScrollDirection(StrEnum):
+    UP = "up"
+    DOWN = "down"
+    LEFT = "left"
+    RIGHT = "right"
+
+
+_WEB_STEP_FIELDS = ("url", "selector", "value", "text", "status", "direction", "amount")
 
 # action -> (required fields, allowed fields)
 _WEB_ACTION_FIELDS: dict[WebAction, tuple[frozenset[str], frozenset[str]]] = {
@@ -105,6 +121,10 @@ _WEB_ACTION_FIELDS: dict[WebAction, tuple[frozenset[str], frozenset[str]]] = {
     WebAction.EXPECT_TEXT: (frozenset(), frozenset({"selector", "text"})),
     WebAction.EXPECT_VISIBLE: (frozenset({"selector"}), frozenset({"selector"})),
     WebAction.EXPECT_STATUS: (frozenset({"status"}), frozenset({"status"})),
+    WebAction.SCROLL: (
+        frozenset({"direction", "amount"}),
+        frozenset({"direction", "amount", "selector"}),
+    ),
 }
 
 
@@ -141,6 +161,9 @@ class WebStep(BaseModel):
     value: str | None = Field(default=None, max_length=MAX_WEB_TEXT_LENGTH)
     text: str | None = Field(default=None, min_length=1, max_length=MAX_WEB_TEXT_LENGTH)
     status: int | None = Field(default=None, ge=100, le=599)
+    direction: ScrollDirection | None = None
+    # Pixels. Strict so that booleans and numeric strings are rejected, not coerced.
+    amount: int | None = Field(default=None, ge=1, le=MAX_SCROLL_AMOUNT_PX, strict=True)
     description: str | None = Field(default=None, max_length=200)
 
     @field_validator("url")
@@ -205,6 +228,30 @@ class WebStepStatus(StrEnum):
     NOT_EXECUTED = "not_executed"
 
 
+class ApiRequestOutcome(StrEnum):
+    HTTP_RESPONSE = "http_response"  # a response arrived, whatever its status (500 included)
+    NETWORK_FAILURE = "network_failure"  # no usable response: refused, aborted, blocked...
+    INCOMPLETE = "incomplete"  # still pending when the scenario ended
+
+
+class ApiRequestRecord(BaseModel):
+    """One fetch/XHR request seen passively. Never holds headers, cookies or bodies."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scenario_id: str
+    sequence: int = Field(ge=0)
+    method: str = Field(max_length=16)
+    endpoint: str = Field(max_length=MAX_WEB_URL_LENGTH)  # redacted URL
+    resource_type: str = Field(max_length=16)
+    outcome: ApiRequestOutcome
+    status: int | None = Field(default=None, ge=0, le=999)
+    duration_ms: int | None = Field(default=None, ge=0)
+    failure: str | None = Field(default=None, max_length=300)
+    blocked_by_policy: bool = False
+    timestamp: str  # request start, ISO 8601 UTC
+
+
 class WebStepResult(BaseModel):
     index: int = Field(ge=0)
     action: WebAction
@@ -216,6 +263,7 @@ class WebStepResult(BaseModel):
 
 
 class WebScenarioResult(BaseModel):
+    scenario_id: str = ""
     name: str
     steps: list[WebStepResult]
     console_errors: list[str] = Field(default_factory=list)
@@ -224,6 +272,8 @@ class WebScenarioResult(BaseModel):
     screenshot_path: str | None = None
     duration_ms: int = Field(default=0, ge=0)
     error: str | None = Field(default=None, max_length=MAX_WEB_ERROR_LENGTH)
+    api_requests: list[ApiRequestRecord] = Field(default_factory=list)
+    api_requests_dropped: int = Field(default=0, ge=0)
 
     @property
     def passed(self) -> bool:
@@ -232,3 +282,8 @@ class WebScenarioResult(BaseModel):
             and bool(self.steps)
             and all(step.status == WebStepStatus.PASSED for step in self.steps)
         )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def status(self) -> str:
+        return "passed" if self.passed else "failed"

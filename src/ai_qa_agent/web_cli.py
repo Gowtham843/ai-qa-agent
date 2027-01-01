@@ -5,15 +5,15 @@ Example (sample app running on port 8000):
     python -m ai_qa_agent.web_cli --url http://127.0.0.1:8000/ --allow-localhost \\
         --expect-text "Sample Shop" --selector "[data-testid=product-list]"
 
-Writes ``web_results.json`` and failure screenshots under ``--output-dir``.
+Writes ``web_results.json`` (see ``web_report``) and failure screenshots under ``--output-dir``.
 Exit code: 0 all scenarios passed, 1 any scenario failed, 2 setup or input error.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import sys
+import time
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
@@ -22,6 +22,7 @@ from .models import WebScenario
 from .web_executor import WebExecutorUnavailable, WebRunConfig, run_web_scenarios
 from .web_offline_planner import create_web_offline_plan
 from .web_policy import normalize_origin
+from .web_report import build_web_report, write_web_report
 
 MAX_SCENARIO_FILE_BYTES = 256_000
 
@@ -73,7 +74,9 @@ def main(argv: list[str] | None = None) -> int:
             scenario_timeout_ms=args.scenario_timeout_ms,
             screenshot_dir=args.output_dir / "screenshots",
         )
+        started = time.monotonic()
         results = run_web_scenarios(scenarios, config)
+        duration_ms = int((time.monotonic() - started) * 1000)
     except (ValueError, ValidationError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -81,26 +84,30 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "planning_source": "offline" + ("+file" if args.scenarios else ""),
-        "allowed_origins": config.allowed_origins,
-        "scenarios_planned": len(scenarios),
-        "scenarios_executed": len(results),
-        "scenarios_passed": sum(r.passed for r in results),
-        "results": [r.model_dump(mode="json") for r in results],
-    }
-    out_path = args.output_dir / "web_results.json"
-    out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    report = build_web_report(
+        results,
+        planning_source="offline" + ("+file" if args.scenarios else ""),
+        allowed_origins=config.allowed_origins,
+        scenarios_planned=len(scenarios),
+        duration_ms=duration_ms,
+        report_dir=args.output_dir,
+    )
+    out_path = write_web_report(report, args.output_dir)
 
     for result in results:
-        print(f"{'PASS' if result.passed else 'FAIL'}  {result.name}")
+        print(f"{'PASS' if result.passed else 'FAIL'}  {result.scenario_id}  {result.name}")
         for step in result.steps:
             if step.error:
                 print(f"      step {step.index + 1} ({step.action}): {step.error}")
         if result.screenshot_path:
             print(f"      screenshot: {result.screenshot_path}")
-    print(f"{payload['scenarios_passed']}/{len(results)} scenarios passed. Results: {out_path}")
+    api = report.summary
+    print(
+        f"{report.scenarios_passed}/{len(results)} scenarios passed. "
+        f"API requests: {api.api_requests_total} "
+        f"({api.api_http_error_responses} HTTP error responses, "
+        f"{api.api_network_failures} network failures). Results: {out_path}"
+    )
     return 0 if all(r.passed for r in results) else 1
 
 

@@ -1,6 +1,6 @@
 """Run validated web scenarios in headless Chromium with Playwright.
 
-Only the six declarative actions in ``WebAction`` are interpreted. Scenario data is never
+Only the declarative actions in ``WebAction`` are interpreted. Scenario data is never
 evaluated as Python, JavaScript or shell. The page's own JavaScript does run, as in any
 browser.
 
@@ -11,6 +11,8 @@ Network guard (best effort, not a security sandbox):
 2. Playwright routes do not see redirect hops, so each page also gets a CDP ``Fetch``
    session that pauses every request, redirect hops included, and checks it the same way.
 3. After each step, the page URL is checked again.
+
+API monitoring (``web_network_monitor``) only listens to events and never changes requests.
 
 Playwright is an optional dependency: install it with ``pip install -e ".[web]"`` and
 ``python -m playwright install chromium``.
@@ -29,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .models import (
     MAX_WEB_ERROR_LENGTH,
+    ScrollDirection,
     WebAction,
     WebScenario,
     WebScenarioResult,
@@ -36,6 +39,7 @@ from .models import (
     WebStepResult,
     WebStepStatus,
 )
+from .web_network_monitor import ApiMonitor, redact_url, redact_urls_in_text
 from .web_policy import NetworkPolicy, normalize_origin
 
 MAX_SCENARIOS_PER_RUN = 50
@@ -138,6 +142,9 @@ def _run_scenario(
 ) -> WebScenarioResult:
     started = time.monotonic()
     deadline = started + config.scenario_timeout_ms / 1000
+    scenario_id = scenario_id_for(index)
+    monitor = ApiMonitor(scenario_id)
+    api_requests = []
     console_errors: list[str] = []
     blocked: list[str] = []
     state: dict[str, Any] = {"status": None}
@@ -149,6 +156,7 @@ def _run_scenario(
     try:
         context.set_default_navigation_timeout(config.navigation_timeout_ms)
         context.set_default_timeout(config.action_timeout_ms)
+        monitor.attach(context)
         _install_network_guard(context, policy, blocked)
         context.on(
             "page",
@@ -196,11 +204,15 @@ def _run_scenario(
                     screenshot_path=step_shot,
                 )
             )
-        final_url = page.url
+        final_url = redact_urls_in_text(page.url)
     finally:
+        # Snapshot before closing: requests still open now are reported as incomplete,
+        # rather than as failures caused by our own shutdown.
+        api_requests = monitor.records()
         _safe_close(context)
 
     return WebScenarioResult(
+        scenario_id=scenario_id,
         name=scenario.name,
         steps=step_results,
         console_errors=console_errors,
@@ -208,7 +220,23 @@ def _run_scenario(
         final_url=final_url,
         screenshot_path=screenshot_path,
         duration_ms=int((time.monotonic() - started) * 1000),
+        api_requests=api_requests,
+        api_requests_dropped=monitor.dropped,
     )
+
+
+def scenario_id_for(index: int) -> str:
+    """Stable, position-based scenario ID used to tie API records to their scenario."""
+    return f"scenario-{index + 1:02d}"
+
+
+def _scroll_delta(direction: ScrollDirection, amount: int) -> tuple[int, int]:
+    return {
+        ScrollDirection.UP: (0, -amount),
+        ScrollDirection.DOWN: (0, amount),
+        ScrollDirection.LEFT: (-amount, 0),
+        ScrollDirection.RIGHT: (amount, 0),
+    }[direction]
 
 
 def _execute_step(
@@ -254,6 +282,17 @@ def _execute_step(
                 expect(locator).to_have_text(_NON_EMPTY, timeout=action_timeout)
     elif step.action == WebAction.EXPECT_VISIBLE:
         expect(page.locator(step.selector).first).to_be_visible(timeout=action_timeout)
+    elif step.action == WebAction.SCROLL:
+        assert step.direction is not None and step.amount is not None
+        # Native mouse-wheel input: no JavaScript is evaluated. The wheel event goes to the
+        # element under the pointer, so point at the target element or the viewport centre.
+        if step.selector is not None:
+            page.locator(step.selector).hover(timeout=action_timeout)
+        else:
+            viewport = page.viewport_size or {"width": 1280, "height": 720}
+            page.mouse.move(viewport["width"] / 2, viewport["height"] / 2)
+        delta_x, delta_y = _scroll_delta(step.direction, step.amount)
+        page.mouse.wheel(delta_x, delta_y)
     elif step.action == WebAction.EXPECT_STATUS:
         actual = state["status"]
         if actual is None:
@@ -267,7 +306,7 @@ def _execute_step(
     if current and current != "about:blank":
         reason = policy.check(current)
         if reason is not None:
-            raise _StepFailure(f"page ended on a disallowed URL ({_truncate(current)}): {reason}")
+            raise _StepFailure(f"page ended on a disallowed URL ({redact_url(current)}): {reason}")
 
 
 def _install_network_guard(context: Any, policy: NetworkPolicy, blocked: list[str]) -> None:
@@ -277,7 +316,7 @@ def _install_network_guard(context: Any, policy: NetworkPolicy, blocked: list[st
         if reason is None:
             route.continue_()
         else:
-            _append_capped(blocked, f"{_truncate(url)} ({reason})", MAX_BLOCKED_REQUESTS)
+            _append_capped(blocked, f"{redact_url(url)} ({reason})", MAX_BLOCKED_REQUESTS)
             route.abort("blockedbyclient")
 
     context.route("**/*", handle_route)
@@ -291,7 +330,7 @@ def _install_network_guard(context: Any, policy: NetworkPolicy, blocked: list[st
             if reason is None:
                 ws.connect_to_server()
             else:
-                _append_capped(blocked, f"{_truncate(ws.url)} ({reason})", MAX_BLOCKED_REQUESTS)
+                _append_capped(blocked, f"{redact_url(http_url)} ({reason})", MAX_BLOCKED_REQUESTS)
                 ws.close()
 
         route_web_socket(re.compile(r".*"), handle_web_socket)
@@ -312,7 +351,9 @@ def _attach_redirect_guard(
         reason = policy.check(url)
         if reason is not None:
             label = "redirect blocked" if event.get("redirectedRequestId") else "blocked"
-            _append_capped(blocked, f"{_truncate(url)} ({label}: {reason})", MAX_BLOCKED_REQUESTS)
+            _append_capped(
+                blocked, f"{redact_url(url)} ({label}: {reason})", MAX_BLOCKED_REQUESTS
+            )
         # The target may close mid-request; the request is then gone anyway.
         with contextlib.suppress(Exception):
             if reason is None:
@@ -340,7 +381,7 @@ def _record_console(message: Any, sink: list[str]) -> None:
 
 def _append_capped(sink: list[str], entry: str, cap: int = MAX_CONSOLE_ERRORS) -> None:
     if len(sink) < cap:
-        sink.append(_truncate(str(entry)))
+        sink.append(_truncate(redact_urls_in_text(str(entry))))
 
 
 def _capture_screenshot(
@@ -374,7 +415,7 @@ def _safe_close(resource: Any) -> None:
 def _short_error(exc: BaseException) -> str:
     message = str(exc).split("Call log:", 1)[0].strip() or type(exc).__name__
     message = " ".join(line.strip() for line in message.splitlines() if line.strip())
-    return _truncate(message, MAX_WEB_ERROR_LENGTH)
+    return _truncate(redact_urls_in_text(message), MAX_WEB_ERROR_LENGTH)
 
 
 def _truncate(text: str, limit: int = MAX_LOG_ENTRY_LENGTH) -> str:
