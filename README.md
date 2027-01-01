@@ -210,8 +210,9 @@ AI planning is optional and off by default; nothing in the CLIs calls it. To try
 library function with your own [OpenRouter](https://openrouter.ai/) key:
 
 ```bash
-export OPENROUTER_API_KEY="your-own-key"          # required
-export OPENROUTER_MODEL="openai/gpt-4o-mini"       # optional, this is the default
+# Required. Typing the key at a hidden prompt keeps it out of your shell history.
+read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY
+export OPENROUTER_MODEL="openai/gpt-4o-mini"                # optional, this is the default
 export OPENROUTER_BASE_URL="https://openrouter.ai/api/v1"   # optional, this is the default
 ```
 

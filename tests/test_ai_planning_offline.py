@@ -9,6 +9,8 @@ from ai_qa_agent.models import ScenarioPlan
 from ai_qa_agent.planner import create_plan
 from ai_qa_agent.provider import OpenRouterClient, ProviderError
 
+FAKE_KEY = "test-key-not-real"  # pragma: allowlist secret (synthetic, never sent anywhere)
+
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
@@ -23,11 +25,11 @@ def test_missing_api_key_fails_clearly_without_a_request():
 
 
 def test_configuration_comes_from_environment(monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
     monkeypatch.setenv("OPENROUTER_MODEL", "example/model")
     monkeypatch.setenv("OPENROUTER_BASE_URL", "http://127.0.0.1:9/api/v1/")
     client = OpenRouterClient()
-    assert client.api_key == "test-key-not-real"
+    assert client.api_key == FAKE_KEY
     assert client.model == "example/model"
     assert client.base_url == "http://127.0.0.1:9/api/v1"
 
@@ -40,7 +42,7 @@ def test_defaults_without_environment():
 
 
 def test_unreachable_provider_raises_provider_error(unused_local_url):
-    client = OpenRouterClient(api_key="test-key-not-real", base_url=unused_local_url, timeout=5)
+    client = OpenRouterClient(api_key=FAKE_KEY, base_url=unused_local_url, timeout=5)
     with pytest.raises(ProviderError, match="request failed"):
         asyncio.run(client.chat([{"role": "user", "content": "hi"}]))
 
