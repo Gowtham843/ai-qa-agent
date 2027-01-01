@@ -99,3 +99,21 @@ def test_report_matches_executor_evidence():
 def test_pipeline_rejects_invalid_timeout():
     with pytest.raises(ValueError):
         run_qa("diff", test_timeout_seconds=0, run_tests_fn=lambda c, timeout_seconds=120: _success_result())
+
+def test_pipeline_reports_skipped_tests_in_json_and_markdown(tmp_path: Path):
+    import json
+
+    run_qa(
+        "+++ b/app.py\n",
+        output_dir=tmp_path,
+        run_tests_fn=lambda command, timeout_seconds=120: _success_result(
+            "171 passed, 35 skipped in 1.3s"
+        ),
+    )
+    suite = json.loads((tmp_path / "qa_result.json").read_text())["suite_summary"]
+    assert (suite["total"], suite["passed"], suite["skipped"], suite["executed"]) == (
+        206, 171, 35, 171,
+    )
+    report = (tmp_path / "qa_report.md").read_text()
+    assert "**Total tests:** 206" in report
+    assert "**Tests skipped (not executed):** 35" in report

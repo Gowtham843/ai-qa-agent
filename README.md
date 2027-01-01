@@ -67,7 +67,8 @@ What it does:
 1. Bounds the diff (30,000 characters) and lists changed paths.
 2. Builds a deterministic offline scenario plan (labelled `offline`; no LLM).
 3. Runs the fixed command `python -m pytest -q` **in the current directory**.
-4. Reads pass/fail counts from pytest's output (never a pass without evidence).
+4. Reads passed, failed, errors and skipped counts from pytest's output (never a pass
+   without evidence). The report's total includes skipped tests, listed separately.
 5. Writes `qa_output/qa_report.md` and `qa_output/qa_result.json`.
 
 Exit code `0` means the suite passed; `1` means it failed or timed out. Plan entries are
