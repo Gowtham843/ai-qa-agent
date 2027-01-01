@@ -1,6 +1,7 @@
 """Shared fixtures for browser tests: a real sample-app server and a browser check."""
 
 import asyncio
+import os
 import socket
 import threading
 import time
@@ -85,7 +86,7 @@ Promise.allSettled([
         {headers:{'Authorization':'Bearer sekrit-bearer-value'}}),
   xhr('/test/api/error'),
   fetch('/test/api/slow', {method:'POST', body:'password=hunter2'}),
-  fetch('/test/api/item/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlMTIz'),
+  fetch('/test/api/item/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlMTIz'), // pragma: allowlist secret (synthetic)
   closed ? fetch('http://127.0.0.1:' + closed + '/refused', {mode:'no-cors'}) : null,
   fetch(blockedOrigin + '/test/api/ok?token=secret-token-123', {mode:'no-cors'}),
 ]).then(function(){const p=document.createElement('p');p.id='done';
@@ -169,12 +170,30 @@ def live_server() -> Iterator[str]:
 
 @pytest.fixture(scope="session")
 def browser_available() -> None:
-    """Skip browser tests unless Playwright and its Chromium are installed."""
-    sync_api = pytest.importorskip(
-        "playwright.sync_api", reason="install with: pip install -e .[web]"
-    )
+    """
+    Skip browser tests unless Playwright and its Chromium are installed.
+
+    With AI_QA_REQUIRE_BROWSER=1 (set in CI's browser job) a missing browser is a failure
+    instead, so a run cannot look green without Chromium actually running.
+    """
+    required = os.environ.get("AI_QA_REQUIRE_BROWSER") == "1"
+    install_hint = 'pip install -e ".[web]" && python -m playwright install chromium'
+    try:
+        from playwright import sync_api
+    except ImportError:
+        if required:
+            pytest.fail(f"AI_QA_REQUIRE_BROWSER=1 but Playwright is not installed ({install_hint})")
+        pytest.skip(f"Playwright not installed: {install_hint}")
     try:
         with sync_api.sync_playwright() as playwright:
             playwright.chromium.launch(headless=True).close()
     except sync_api.Error as exc:
-        pytest.skip(f"Chromium not available (python -m playwright install chromium): {exc}")
+        if required:
+            pytest.fail(f"AI_QA_REQUIRE_BROWSER=1 but Chromium could not start: {exc}")
+        pytest.skip(f"Chromium not available ({install_hint}): {exc}")
+
+
+@pytest.fixture()
+def unused_local_url(closed_port) -> str:
+    """An http URL on 127.0.0.1 where nothing is listening."""
+    return f"http://127.0.0.1:{closed_port}"

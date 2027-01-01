@@ -38,7 +38,8 @@ def _monitor(**kwargs):
     return monitor, clock
 
 
-JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlMTIz"
+# Synthetic, unsigned test token (its "signature" part is base64 for "signature123").
+JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlMTIz"  # pragma: allowlist secret
 
 
 # -- redaction ----------------------------------------------------------------------------
@@ -54,7 +55,7 @@ JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlMTIz"
         ),
         ("https://api.example.com/a#access_token=xyz", "https://api.example.com/a"),
         ("http://127.0.0.1:8000/x?e=user%40mail.com", f"http://127.0.0.1:8000/x?e={REDACTED}"),
-        ("https://user:pw@api.example.com/x", "https://api.example.com/x"),
+        ("https://user:pw@api.example.com/x", "https://api.example.com/x"),  # pragma: allowlist secret
         ("https://api.example.com", "https://api.example.com/"),
         (
             "https://api.example.com/reset/" + JWT,

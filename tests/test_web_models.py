@@ -74,7 +74,7 @@ def test_unknown_fields_are_rejected():
         "ftp://example.com/",
         "data:text/html,hi",
         "/relative/path",
-        "https://user:pass@example.com/",
+        "https://user:pass@example.com/",  # pragma: allowlist secret (synthetic)
         "https://exa mple.com/",
         "https://example.com:99999/",
         "https://example.com/\n",

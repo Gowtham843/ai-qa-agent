@@ -1,26 +1,40 @@
 # Security
 
-This scaffold is not yet safe for arbitrary generated-code execution.
+This project is experimental and is **not** a security sandbox. Do not run it against code
+or websites you do not trust, and do not rely on it to contain hostile code.
 
-Before PR automation is enabled:
+## Reporting a vulnerability
 
-- Never expose provider credentials to forked pull requests.
-- Never execute untrusted PR code in a privileged workflow with secrets or write permissions.
-- Do not use pull_request_target to check out and execute untrusted PR code.
-- Use least-privilege GitHub token permissions.
-- Execute untrusted code in an ephemeral isolated environment with no secrets, restricted network, and CPU, memory, and time limits.
-- Keep API keys in GitHub Actions secrets, never source control or logs.
-- Treat diffs, commit messages, issue text, and acceptance criteria as untrusted data.
-- Validate model output and enforce size limits.
-- Require human review before generated tests are run in any privileged environment.
-- Do not permit AI auto-approval or auto-merge.
+Please do not open a public issue for a security problem. Use GitHub's private reporting
+instead: the repository's **Security** tab → **Report a vulnerability** (the maintainer must
+have "Private vulnerability reporting" enabled under Settings → Code security). Include
+steps to reproduce and the affected commit. Only the latest `main` branch is supported.
 
-## Web executor (Day 1)
+Never include real credentials, tokens or customer data in reports, issues, pull requests,
+test fixtures or example files. Tests use synthetic values only.
 
-`web_executor.py` interprets six declarative actions only and never evaluates scenario data
-as code. It restricts browser requests to an explicit origin allow-list, checks redirect
-hops through a CDP `Fetch` session, and blocks cloud metadata and private/internal
-addresses (loopback only with explicit opt-in). It is **not** a sandbox:
+## What runs where
+
+| Component | What it executes | Main risk |
+| --- | --- | --- |
+| Phase 1 pipeline (`python -m ai_qa_agent`) | `python -m pytest -q` in the current directory, as your user | The project's test code runs with your permissions |
+| Browser engine (`web_cli`, `web_executor`) | Headless Chromium loading the target site | The site's JavaScript runs; network guard is best-effort |
+| Optional AI planning (`planner.py`) | An HTTPS request to OpenRouter with your key | The diff and criteria leave your machine |
+
+## Phase 1 executor
+
+`executor.py` runs one fixed command (it is not read from configuration or pull-request
+content) with a timeout. It is a plain subprocess: no isolation, no resource limits beyond
+the timeout, full access to your files and network. Only run it on trusted code.
+
+## Browser engine
+
+`web_executor.py` interprets seven declarative actions only (`goto`, `click`, `fill`,
+`expect_text`, `expect_visible`, `expect_status`, `scroll`) and never evaluates scenario
+data as code; `scroll` uses native mouse-wheel input. Browser requests are limited to an
+explicit origin allow-list, redirect hops are checked through a CDP `Fetch` session, and
+cloud metadata and private/internal addresses are blocked (loopback only with explicit
+opt-in). Remaining gaps:
 
 - The guard and Chromium resolve DNS separately, so DNS rebinding is not fully prevented.
 - Requests and redirects made by web workers, and the first request of a popup, are covered
@@ -28,20 +42,50 @@ addresses (loopback only with explicit opt-in). It is **not** a sandbox:
 - The target site's own JavaScript runs in the browser.
 - Chromium's OS-level sandbox is off by default (`chromium_sandbox=False`, Playwright's
   default, needed in many containers).
+- No CPU or memory limits, and no separate OS user or container.
 
-## API monitoring and reports (Day 2)
+## API monitoring and reports
 
 `web_network_monitor.py` only listens to Playwright events; it cannot allow, delay or
-change a request, so the network guard above is unaffected. It never reads headers
-(`Authorization`, `Cookie`, `Set-Cookie`) or bodies. Query-parameter values, URL
-fragments and token-like path segments are redacted, and the same URL redaction is
-applied to `final_url`, blocked-request entries, step errors and console messages.
+change a request, so the network guard is unaffected. It never reads headers
+(`Authorization`, `Cookie`, `Set-Cookie`) or bodies. Query-parameter values, URL fragments
+and token-like path segments are redacted, and the same URL redaction is applied to
+`final_url`, blocked-request entries, step errors and console messages.
 
-Residual risks: short secrets in path segments are not detected; parameter names are
-kept; text a page writes to the console is stored apart from URLs. Treat
-`web_results.json` and screenshots (which show whatever the page displayed) as
-potentially sensitive.
+Residual risks: short secrets in path segments are not detected; parameter names are kept;
+text a page writes to the console is stored apart from URLs; screenshots show whatever the
+page displayed. Treat `qa_output/` (gitignored) as potentially sensitive.
 
-The `scroll` action uses native mouse-wheel input and evaluates no JavaScript.
+## Optional AI planning
+
+- Uses `OPENROUTER_API_KEY` from the environment only. Keys must never be committed;
+  `.env` is gitignored and is not loaded automatically.
+- The diff and acceptance criteria are sent to a third-party API.
+- Diffs and criteria are treated as untrusted data in the prompt, and the model output is
+  schema-validated. The resulting plan is never executed and never counts as a test result.
+
+## GitHub Actions policy
+
+- The CI workflow runs only on `workflow_dispatch` (started manually by someone with write
+  access). It has no `push`, `pull_request` or `pull_request_target` triggers, so code from
+  forks never runs in this repository's Actions automatically.
+- Token permissions are `contents: read`; `actions/checkout` runs with
+  `persist-credentials: false`.
+- The workflow references no secrets; the test suite is deterministic and needs none.
+- Third-party actions are pinned to full commit SHAs.
+
+## Before PR automation is enabled
+
+- Never expose provider credentials to forked pull requests.
+- Never execute untrusted PR code in a privileged workflow with secrets or write permissions.
+- Do not use `pull_request_target` to check out and execute untrusted PR code.
+- Use least-privilege GitHub token permissions.
+- Execute untrusted code in an ephemeral isolated environment with no secrets, restricted
+  network, and CPU, memory, and time limits.
+- Keep API keys in GitHub Actions secrets, never in source control or logs.
+- Treat diffs, commit messages, issue text, and acceptance criteria as untrusted data.
+- Validate model output and enforce size limits.
+- Require human review before generated tests are run in any privileged environment.
+- Do not permit AI auto-approval or auto-merge.
 
 Do not claim sandboxing until it exists and has been tested.
