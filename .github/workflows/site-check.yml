@@ -1,0 +1,63 @@
+name: Site check video
+
+# Manual runs only: Actions tab -> "Site check video" -> "Run workflow".
+# Runs the read-only scenarios in examples/trulymade_site.json against https://trulymade.in
+# in headless Chromium on a GitHub runner (which has normal internet access), records the
+# browser tab only, and builds a captioned 1080p MP4 from the real results.
+# Google Analytics/Tag Manager stay blocked by the tool's own origin allow-list.
+# No secrets are used. The scenarios never click buy/submit controls.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install project, Chromium, ffmpeg and fonts
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,web]"
+          python -m playwright install --with-deps chromium
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+      - name: Run the QA agent against the site (tab recording)
+        # Exit code 1 means at least one check failed; the report and video are still built.
+        run: |
+          set +e
+          python -m ai_qa_agent.web_cli \
+            --url https://trulymade.in/ \
+            --allowed-origin https://trulymade.in \
+            --allowed-origin https://www.trulymade.in \
+            --allowed-origin https://fonts.googleapis.com \
+            --allowed-origin https://fonts.gstatic.com \
+            --scenarios examples/trulymade_site.json --output-dir qa_output/site \
+            --record-video qa_output/site/videos --slow-mo-ms 400 \
+            --navigation-timeout-ms 30000 --action-timeout-ms 8000
+          status=$?
+          set -e
+          echo "web_cli exit code: $status"
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+      - name: Build the MP4
+        run: |
+          python scripts/build_demo_video.py qa_output/site/web_results.json qa_output/site-check.mp4 \
+            --subject "trulymade.in, a real live website"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-check
+          path: |
+            qa_output/site-check.mp4
+            qa_output/site/web_results.json
+            qa_output/site/screenshots/
+          if-no-files-found: error
+          retention-days: 7
