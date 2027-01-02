@@ -1,3 +1,4 @@
+import re
 from enum import StrEnum
 from typing import ClassVar
 from urllib.parse import urlsplit
@@ -6,6 +7,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
     computed_field,
     field_validator,
     model_validator,
@@ -111,6 +116,10 @@ MAX_SCROLL_AMOUNT_PX = 5000
 MAX_API_PATH_PATTERN_LENGTH = 300
 MAX_API_PATH_WILDCARDS = 10
 MAX_API_DURATION_MS = 120_000
+MAX_JSON_PATH_LENGTH = 200
+MAX_JSON_EXPECTED_LENGTH = 200
+# Dot-separated object keys or list indexes: order.items.0.id (no brackets, wildcards or quoting)
+JSON_PATH_PATTERN = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 MAX_WEB_EVIDENCE_LENGTH = 500
 
 _FORBIDDEN_SELECTOR_PREFIXES = ("internal:", "javascript:", "_react=", "_vue=")
@@ -178,6 +187,9 @@ _WEB_STEP_FIELDS = (
     "since",
     "min_status",
     "ignore_blocked",
+    "json_path",
+    "json_equals",
+    "json_exists",
 )
 
 # action -> (required fields, allowed fields)
@@ -194,7 +206,12 @@ _WEB_ACTION_FIELDS: dict[WebAction, tuple[frozenset[str], frozenset[str]]] = {
     ),
     WebAction.EXPECT_API_CALL: (
         frozenset({"path"}),
-        frozenset({"path", "method", "status", "status_class", "max_duration_ms", "since"}),
+        frozenset(
+            {
+                "path", "method", "status", "status_class", "max_duration_ms", "since",
+                "json_path", "json_equals", "json_exists",
+            }
+        ),
     ),
     WebAction.EXPECT_NO_FAILED_API_CALLS: (
         frozenset(),
@@ -269,6 +286,10 @@ class WebStep(BaseModel):
     min_status: int | None = Field(default=None, ge=400, le=599, strict=True)
     ignore_blocked: bool | None = Field(default=None, strict=True)
     description: str | None = Field(default=None, max_length=200)
+    # expect_api_call, optional JSON response-body check (one field, one comparison)
+    json_path: str | None = Field(default=None, min_length=1, max_length=MAX_JSON_PATH_LENGTH)
+    json_equals: StrictBool | StrictInt | StrictFloat | StrictStr | None = None
+    json_exists: bool | None = Field(default=None, strict=True)
 
     @field_validator("url")
     @classmethod
@@ -279,6 +300,27 @@ class WebStep(BaseModel):
     @classmethod
     def _check_path(cls, value: str | None) -> str | None:
         return None if value is None else validate_api_path_pattern(value)
+
+    @field_validator("json_path")
+    @classmethod
+    def _check_json_path(cls, value: str | None) -> str | None:
+        if value is not None and not JSON_PATH_PATTERN.fullmatch(value):
+            raise ValueError(
+                "json_path must be dot-separated names or list indexes, e.g. order.items.0.id"
+            )
+        return value
+
+    @field_validator("json_equals")
+    @classmethod
+    def _check_json_equals(cls, value: object) -> object:
+        if isinstance(value, str) and (
+            len(value) > MAX_JSON_EXPECTED_LENGTH or _has_control_chars(value)
+        ):
+            raise ValueError(
+                f"json_equals text must be at most {MAX_JSON_EXPECTED_LENGTH} characters "
+                "without control characters"
+            )
+        return value
 
     @field_validator("selector")
     @classmethod
@@ -314,6 +356,12 @@ class WebStep(BaseModel):
             )
         if self.status is not None and self.status_class is not None:
             raise ValueError("use either status or status_class, not both")
+        if self.action == WebAction.EXPECT_API_CALL:
+            checks = [self.json_equals is not None, self.json_exists is not None]
+            if self.json_path is None and any(checks):
+                raise ValueError("json_equals / json_exists need json_path")
+            if self.json_path is not None and sum(checks) != 1:
+                raise ValueError("json_path needs exactly one of json_equals or json_exists")
         return self
 
 
@@ -365,6 +413,10 @@ class ApiRequestRecord(BaseModel):
     # browser's own request timing when available (every call that got an HTTP response),
     # otherwise the time the request event reached us. Internal: excluded from reports.
     started_at_ms: float | None = Field(default=None, exclude=True)
+    # Bounded response body, held in memory only while the scenario runs, and only when the
+    # scenario contains a JSON body assertion. Never serialised, so never in a report.
+    body_text: str | None = Field(default=None, exclude=True, repr=False)
+    body_note: str | None = Field(default=None, exclude=True)  # why there is no body_text
 
 
 class WebStepResult(BaseModel):

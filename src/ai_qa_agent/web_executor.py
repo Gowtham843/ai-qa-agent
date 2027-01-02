@@ -171,7 +171,9 @@ def _run_scenario(
     started = time.monotonic()
     deadline = started + config.scenario_timeout_ms / 1000
     scenario_id = scenario_id_for(index)
-    monitor = ApiMonitor(scenario_id)
+    monitor = ApiMonitor(
+        scenario_id, capture_bodies=any(step.json_path is not None for step in scenario.steps)
+    )
     api_requests = []
     console_errors: list[str] = []
     blocked: list[str] = []
@@ -389,7 +391,8 @@ def _expect_api_call(page: Any, step: WebStep, state: dict[str, Any], timeout_ms
         records = monitor.records()
         match = find_matching_call(records, step, since_ms)
         if match.record is not None:
-            return f"matched {describe_call(match.record)}"
+            note = f"; json {step.json_path} ok" if step.json_path is not None else ""
+            return f"matched {describe_call(match.record)}{note}"
         if not _poll(page, deadline):
             break
     window_calls = [r for r in records if started_in_window(r, since_ms)]
@@ -399,6 +402,8 @@ def _expect_api_call(page: Any, step: WebStep, state: dict[str, Any], timeout_ms
         f"no API call matched {describe_expectation(step)} within {timeout_ms} ms "
         f"(since {window.value}); calls {label}: {list_calls(seen)}"
     )
+    if match.body_problem:
+        message += f"; body check failed on call {match.body_problem}"
     if monitor.dropped:
         message += f"; {monitor.dropped} API calls were not recorded (limit reached)"
     raise _StepFailure(message)

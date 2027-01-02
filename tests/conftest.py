@@ -9,7 +9,7 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 
 def _build_test_app():
@@ -107,6 +107,21 @@ _API_TIMING_PAGE = """<!DOCTYPE html><html><head><title>API timing</title></head
   onclick="setTimeout(function () { fetch('/test/api/error'); }, 200)">delayed fail</button>
 </body></html>"""
 
+# Test-only page for JSON body assertions. Each button fetches one body shape and shows
+# "done" only after the body was read, so the call has finished when the test checks.
+_BODY_PAGE = """<!DOCTYPE html><html><head><title>Body checks</title></head><body>
+<button id="json" onclick="go('/test/api/json')">json</button>
+<button id="text" onclick="go('/test/api/text')">text</button>
+<button id="big" onclick="go('/test/api/big')">big</button>
+<button id="post" onclick="go('/test/api/json', {method: 'POST'})">post</button>
+<p id="out">idle</p>
+<script>
+function go(url, opts) {
+  fetch(url, opts).then(function (r) { return r.text(); })
+    .then(function () { document.getElementById('out').textContent = 'done'; });
+}
+</script></body></html>"""
+
 _ISOLATION_PAGE = """<!DOCTYPE html><html><head><title>Isolation {name}</title></head><body>
 <script>fetch('/test/api/only-{name}').then(function(r){return r.text();}).then(function(){
 const p=document.createElement('p');
@@ -123,6 +138,30 @@ def _add_api_routes(test_app: FastAPI) -> None:
     @test_app.get("/test/isolation/{name}", response_class=HTMLResponse)
     def isolation_page(name: str):
         return _ISOLATION_PAGE.replace("{name}", name if name in ("a", "b") else "x")
+
+    @test_app.get("/test/body-page", response_class=HTMLResponse)
+    def body_page():
+        return _BODY_PAGE
+
+    @test_app.api_route("/test/api/json", methods=["GET", "POST"])
+    def api_json():
+        return {
+            "status": "accepted",
+            "count": 3,
+            "price": 49.5,
+            "paid": True,
+            "note": None,
+            "token": "SECRET-BODY-VALUE-123",  # pragma: allowlist secret (synthetic)
+            "items": [{"id": 7, "name": "Keyboard"}],
+        }
+
+    @test_app.get("/test/api/text", response_class=PlainTextResponse)
+    def api_text():
+        return "not json at all"
+
+    @test_app.get("/test/api/big")
+    def api_big():
+        return {"status": "accepted", "padding": "x" * 200_000}
 
     @test_app.get("/test/api/ok")
     def api_ok():
