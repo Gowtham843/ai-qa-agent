@@ -10,9 +10,11 @@ Safety measures:
   error, a few preceding steps, API call metadata (method, path without query or host,
   status, outcome, duration) and counts. Console text is sent as a count only. The report
   never contains headers, cookies or bodies, so none can be sent.
-- Every fact in the digest has an evidence ID. The model must cite IDs, keep confirmed
-  facts separate from possible causes, and admit insufficient evidence. Facts or causes
-  that cite unknown IDs are dropped before anything is shown.
+- The model writes no free text of its own: every item it returns (fact, possible cause,
+  suggested next step) must cite evidence IDs from the digest, and items citing unknown IDs
+  are dropped. What happened, where, and which step or API was involved are rendered
+  deterministically from the report, not by the model. Each cited ID is shown with its
+  actual evidence so a reader can check every statement.
 - Input size is capped; provider errors, timeouts and invalid output produce an
   "explanation unavailable" note instead of an exception.
 """
@@ -55,24 +57,22 @@ Rules:
 3. Use only facts present in the digest. Every confirmed fact and every possible cause must
    cite one or more evidence IDs exactly as given in "evidence[].id". Never invent IDs,
    URLs, status codes, log lines, file names or error messages.
-4. "confirmed_facts" are things the evidence directly shows. "possible_causes" are
-   hypotheses: phrase them as possibilities, give confidence "low" or "medium" only, and
-   never present a cause as certain.
+4. "confirmed_facts" restate what the cited evidence directly shows, nothing more.
+   "possible_causes" are hypotheses: phrase them as possibilities, give confidence
+   "low" or "medium" only, and never present a cause as certain. "next_steps" are suggestions
+   for what to check; each must follow from the cited evidence and must not name systems,
+   services, files or logs that the evidence does not mention.
 5. If the evidence is not enough to suggest a cause, set "insufficient_evidence" to true
    and leave "possible_causes" empty rather than guessing.
-6. Keep every string short and specific. Do not include secrets, personal data or URLs with
-   query strings.
+6. Do not add any other fields or free text. Keep every string short and specific. Do not
+   include secrets, personal data or URLs with query strings.
 
 Return only one JSON object, no Markdown, with exactly this shape:
-{"summary": str,
- "scenarios": [{"scenario_id": str,
-                "what_happened": str,
-                "failure_location": str,
-                "involved": str,
+{"scenarios": [{"scenario_id": str,
                 "confirmed_facts": [{"statement": str, "evidence": [str]}],
                 "possible_causes": [{"hypothesis": str, "confidence": "low"|"medium",
                                      "evidence": [str]}],
-                "next_steps": [str],
+                "next_steps": [{"suggestion": str, "evidence": [str]}],
                 "insufficient_evidence": bool}]}
 """
 
@@ -239,20 +239,23 @@ class PossibleCause(_Lenient):
     evidence: list[str] = Field(min_length=1, max_length=8)
 
 
+class NextStep(_Lenient):
+    suggestion: str = Field(min_length=1, max_length=300)
+    evidence: list[str] = Field(min_length=1, max_length=8)
+
+
 class ScenarioExplanation(_Lenient):
+    """Only evidence-cited items. Any extra free-text fields from the model are ignored."""
+
     scenario_id: str = Field(max_length=60)
-    what_happened: str = Field(max_length=600)
-    failure_location: str = Field(max_length=300)
-    involved: str = Field(max_length=300)
     confirmed_facts: list[ConfirmedFact] = Field(default_factory=list, max_length=8)
     possible_causes: list[PossibleCause] = Field(default_factory=list, max_length=5)
-    next_steps: list[str] = Field(default_factory=list, max_length=6)
+    next_steps: list[NextStep] = Field(default_factory=list, max_length=6)
     insufficient_evidence: bool = False
 
 
 class FailureExplanation(_Lenient):
-    summary: str = Field(max_length=800)
-    scenarios: list[ScenarioExplanation] = Field(default_factory=list, max_length=10)
+    scenarios: list[ScenarioExplanation] = Field(min_length=1, max_length=10)
 
 
 def parse_explanation(raw: str, digest: dict[str, Any]) -> tuple[FailureExplanation, int]:
@@ -271,9 +274,12 @@ def parse_explanation(raw: str, digest: dict[str, Any]) -> tuple[FailureExplanat
             continue
         facts = [f for f in scenario.confirmed_facts if set(f.evidence) <= known_ids]
         causes = [c for c in scenario.possible_causes if set(c.evidence) <= known_ids]
+        steps = [n for n in scenario.next_steps if set(n.evidence) <= known_ids]
         dropped += len(scenario.confirmed_facts) - len(facts)
         dropped += len(scenario.possible_causes) - len(causes)
+        dropped += len(scenario.next_steps) - len(steps)
         scenario.confirmed_facts, scenario.possible_causes = facts, causes
+        scenario.next_steps = steps
         if not facts:
             scenario.insufficient_evidence = True
         kept_scenarios.append(scenario)
@@ -326,8 +332,8 @@ async def explain_report(
         reason = f"model returned invalid output ({type(exc).__name__})"
         return _unavailable(report, reason)
     return ExplanationOutcome(
-        "generated", render_markdown(report, explanation, dropped), dropped_items=dropped,
-        digest=digest,
+        "generated", render_markdown(report, explanation, dropped, digest),
+        dropped_items=dropped, digest=digest,
     )
 
 
@@ -391,26 +397,75 @@ def render_unavailable(report: dict[str, Any], reason: str) -> str:
     ])
 
 
-def render_markdown(report: dict[str, Any], explanation: FailureExplanation, dropped: int) -> str:
-    lines = _header(report) + [_DISCLAIMER, "", "## Summary", "", _md(explanation.summary), ""]
+def describe_evidence(item: dict[str, Any]) -> str:
+    """Deterministic one-line rendering of a digest evidence item (no model text)."""
+    kind = item.get("kind")
+    if kind == "failure":
+        index = item.get("step_index")
+        step = f"step {index + 1}" if isinstance(index, int) else "scenario"
+        return f"{step} ({item.get('action')}) failed: {item.get('error')}"
+    if kind == "step":
+        return f"{item.get('action')} step {item.get('status')}"
+    if kind == "api_call":
+        result = item.get("status") if item.get("outcome") == "http_response" else (
+            "blocked by policy" if item.get("blocked_by_policy") else item.get("outcome"))
+        failure = f" ({item.get('failure')})" if item.get("failure") else ""
+        return f"{item.get('method')} {item.get('path')} -> {result}{failure}"
+    shown = {k: v for k, v in item.items() if k not in ("id", "kind")}
+    return ", ".join(f"{k}={v}" for k, v in shown.items())
+
+
+def _cited(ids: list[str], evidence: dict[str, dict[str, Any]]) -> str:
+    return "; ".join(f"{_md(i)} = {_md(describe_evidence(evidence[i]))}" for i in ids)
+
+
+def _deterministic_context(result: dict[str, Any]) -> list[str]:
+    """What happened / where / involved, taken from the runner's report (never the model)."""
+    failure = result.get("failure") or {}
+    index = failure.get("step_index")
+    where = (f"step {index + 1} ({failure.get('action')})" if isinstance(index, int)
+             else "scenario level")
+    calls = [c for c in result.get("api_requests") or []
+             if c.get("outcome") != "http_response" or (c.get("status") or 0) >= 400]
+    involved = ", ".join(
+        f"{c.get('method')} {urlsplit(c.get('endpoint') or '').path} -> "
+        f"{c.get('status') if c.get('outcome') == 'http_response' else c.get('outcome')}"
+        for c in calls[:3]
+    ) or f"UI step: {failure.get('action') or 'unknown'}"
+    return [
+        f"- **Where (runner):** {_md(where)}",
+        f"- **What happened (runner error):** {_md(scrub_text(failure.get('error') or 'n/a'))}",
+        f"- **Step or failing API calls involved (runner):** {_md(involved)}",
+    ]
+
+
+def render_markdown(
+    report: dict[str, Any], explanation: FailureExplanation, dropped: int,
+    digest: dict[str, Any],
+) -> str:
+    evidence = {e["id"]: e for s in digest["failed_scenarios"] for e in s["evidence"]}
+    results = {r.get("scenario_id"): r for r in report.get("results") or []}
+    failed_total = (report.get("scenarios_executed") or 0) - (report.get("scenarios_passed") or 0)
+    intro = (f"{failed_total} scenario(s) failed. Each AI statement below cites evidence from "
+             "the report, shown next to it; check it against that evidence.")
+    lines = [*_header(report), _DISCLAIMER, "", intro, ""]
     for scenario in explanation.scenarios:
-        lines += [f"## {_md(scenario.scenario_id)}", "",
-                  f"- **What happened:** {_md(scenario.what_happened)}",
-                  f"- **Where:** {_md(scenario.failure_location)}",
-                  f"- **Step or API involved:** {_md(scenario.involved)}", ""]
-        lines += ["### Confirmed facts (from the report)", ""]
-        lines += [f"- {_md(f.statement)} (evidence: {', '.join(_md(e) for e in f.evidence)})"
+        lines += [f"## {_md(scenario.scenario_id)}", ""]
+        lines += _deterministic_context(results.get(scenario.scenario_id) or {}) + [""]
+        lines += ["### Facts stated by the AI (each cites report evidence)", ""]
+        lines += [f"- {_md(f.statement)} (evidence: {_cited(f.evidence, evidence)})"
                   for f in scenario.confirmed_facts] or ["- None could be confirmed."]
-        lines += ["", "### Possible causes (unverified)", ""]
+        lines += ["", "### Possible causes (unverified hypotheses)", ""]
         if scenario.insufficient_evidence and not scenario.possible_causes:
             lines.append("- Insufficient evidence to suggest a cause.")
         lines += [
             (f"- ({c.confidence} confidence) {_md(c.hypothesis)} "
-             f"(evidence: {', '.join(_md(e) for e in c.evidence)})")
+             f"(evidence: {_cited(c.evidence, evidence)})")
             for c in scenario.possible_causes
         ]
-        lines += ["", "### What to investigate next", ""]
-        lines += [f"- {_md(s)}" for s in scenario.next_steps] or ["- No suggestion."]
+        lines += ["", "### Suggested next steps (unverified suggestions)", ""]
+        lines += [f"- {_md(n.suggestion)} (based on: {_cited(n.evidence, evidence)})"
+                  for n in scenario.next_steps] or ["- No suggestion."]
         lines.append("")
     if dropped:
         note = f"_{dropped} statement(s) were removed because they cited unknown evidence._"

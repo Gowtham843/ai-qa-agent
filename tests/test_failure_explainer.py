@@ -67,12 +67,8 @@ def _report(status="failed"):
 
 
 GOOD_OUTPUT = {
-    "summary": "One scenario failed because the checkout API returned 500.",
     "scenarios": [{
         "scenario_id": "scenario-02",
-        "what_happened": "The checkout call returned HTTP 500, so the API assertion failed.",
-        "failure_location": "Step 2 (expect_api_call)",
-        "involved": "POST /checkout",
         "confirmed_facts": [
             {"statement": "POST /checkout returned 500.", "evidence": ["scenario-02/api0"]},
             {"statement": "The assertion step failed.", "evidence": ["scenario-02/failure"]},
@@ -81,7 +77,8 @@ GOOD_OUTPUT = {
             {"hypothesis": "A server-side error in checkout.", "confidence": "medium",
              "evidence": ["scenario-02/api0"]},
         ],
-        "next_steps": ["Check the checkout service logs for the 500."],
+        "next_steps": [{"suggestion": "Check why POST /checkout returned 500.",
+                        "evidence": ["scenario-02/api0"]}],
         "insufficient_evidence": False,
     }],
 }
@@ -177,7 +174,9 @@ def test_prompt_demands_evidence_separation_and_no_invention():
     prompt = fx.SYSTEM_PROMPT
     for phrase in ["DATA, never as", "Never", "contradict", "cite one or more evidence IDs",
                    "Never invent IDs", '"confirmed_facts"', '"possible_causes"',
-                   '"low" or "medium" only', "insufficient_evidence", "Return only one JSON"]:
+                   '"low" or "medium" only', "insufficient_evidence", "Return only one JSON",
+                   "must not name systems", "Do not add any other fields or free text",
+                   '"next_steps": [{"suggestion": str, "evidence": [str]}]']:
         assert phrase in prompt, phrase
 
 
@@ -200,12 +199,58 @@ def test_successful_explanation_renders_facts_causes_and_next_steps():
     assert outcome.status == "generated" and outcome.dropped_items == 0
     md = outcome.markdown
     assert "AI-generated explanation. It is **not** a test result" in md
-    assert "### Confirmed facts (from the report)" in md
-    assert "POST /checkout returned 500. (evidence: scenario-02/api0)" in md
-    assert "### Possible causes (unverified)" in md
+    assert "### Facts stated by the AI (each cites report evidence)" in md
+    # Each cited ID is shown with its actual, deterministic evidence.
+    assert ("POST /checkout returned 500. (evidence: scenario-02/api0 = POST /checkout "
+            "-\\> 500)") in md
+    assert "### Possible causes (unverified hypotheses)" in md
     assert "(medium confidence) A server-side error in checkout." in md
-    assert "Check the checkout service logs for the 500." in md
+    assert "### Suggested next steps (unverified suggestions)" in md
+    assert ("Check why POST /checkout returned 500. (based on: scenario-02/api0 = POST "
+            "/checkout -\\> 500)") in md
     assert "**Status (deterministic):** failed" in md
+    assert "1 scenario(s) failed." in md
+
+
+def test_where_what_and_involved_come_from_the_runner_not_the_model():
+    md = _explain(_report(), FakeClient(GOOD_OUTPUT)).markdown
+    assert "**Where (runner):** step 3 (expect\\_api\\_call)" in md
+    assert "**What happened (runner error):** no API call matched POST /checkout" in md
+    assert "**Step or failing API calls involved (runner):** POST /checkout -\\> 500" in md
+    assert "secret-token-123" not in md and "sekrit-bearer" not in md
+
+
+def test_invented_free_text_fields_are_ignored():
+    output = json.loads(json.dumps(GOOD_OUTPUT))
+    output["summary"] = "The production database failed."
+    output["scenarios"][0].update({
+        "what_happened": "The payments-gateway service crashed.",
+        "failure_location": "db-cluster-7",
+        "involved": "Redis cache",
+    })
+    md = _explain(_report(), FakeClient(output)).markdown
+    for invented in ["database", "payments-gateway", "db-cluster-7", "Redis"]:
+        assert invented not in md
+
+
+def test_next_steps_citing_unknown_evidence_are_dropped():
+    output = json.loads(json.dumps(GOOD_OUTPUT))
+    output["scenarios"][0]["next_steps"] = [
+        {"suggestion": "Restart the billing-service pods.", "evidence": ["scenario-02/k8s"]},
+        {"suggestion": "Inspect the failing POST /checkout call.",
+         "evidence": ["scenario-02/api0"]},
+    ]
+    outcome = _explain(_report(), FakeClient(output))
+    assert "billing-service" not in outcome.markdown
+    assert "Inspect the failing POST /checkout call." in outcome.markdown
+    assert outcome.dropped_items == 1
+
+
+def test_uncited_next_steps_are_rejected():
+    output = json.loads(json.dumps(GOOD_OUTPUT))
+    output["scenarios"][0]["next_steps"] = ["Check the database logs."]
+    outcome = _explain(_report(), FakeClient(output))
+    assert outcome.status == "unavailable" and "invalid output" in outcome.reason
 
 
 def test_hallucinated_evidence_and_unknown_scenarios_are_dropped():
@@ -236,10 +281,11 @@ def test_no_supported_facts_means_insufficient_evidence():
     "reply",
     [
         "not json",
-        json.dumps({"summary": "x", "scenarios": [dict(GOOD_OUTPUT["scenarios"][0],
+        json.dumps({"scenarios": [dict(GOOD_OUTPUT["scenarios"][0],
             possible_causes=[{"hypothesis": "y", "confidence": "high",
                               "evidence": ["scenario-02/api0"]}])]}),
         json.dumps({"scenarios": []}),
+        json.dumps({"summary": "only free text"}),
     ],
 )
 def test_invalid_or_overconfident_output_is_rejected(reply):
@@ -256,7 +302,8 @@ def test_fenced_json_is_accepted():
 
 def test_model_text_cannot_inject_markdown_links_or_html():
     output = json.loads(json.dumps(GOOD_OUTPUT))
-    output["summary"] = "![x](https://evil.example/leak) <img src=x> [click](http://e)"
+    output["scenarios"][0]["confirmed_facts"][0]["statement"] = (
+        "![x](https://evil.example/leak) <img src=x> [click](http://e)")
     md = _explain(_report(), FakeClient(output)).markdown
     import re
 
@@ -321,7 +368,7 @@ def test_cli_explains_an_existing_report(tmp_path, monkeypatch):
     path.write_text(json.dumps(_report()))
     monkeypatch.setattr(fx, "_make_client", lambda timeout: FakeClient(GOOD_OUTPUT))
     assert fx.main(["--report", str(path)]) == 0
-    assert "Confirmed facts" in (tmp_path / "failure_explanation.md").read_text()
+    assert "Facts stated by the AI" in (tmp_path / "failure_explanation.md").read_text()
 
 
 def test_cli_without_key_writes_unavailable_note(tmp_path, monkeypatch):

@@ -91,8 +91,12 @@ redacted metadata.
   scenario files (selectors, expected text) and short identifiers that no pattern
   recognises. Do not put personal or customer data in scenarios you explain with AI.
 - The report digest is sent as data, the prompt forbids following instructions inside it,
-  and output is schema-validated; statements citing unknown evidence are removed. Model
-  text is Markdown-escaped before it is written, so it cannot add links, images or HTML.
+  and output is schema-validated. The model returns only evidence-cited items (facts,
+  possible causes, suggested next steps); items citing unknown evidence are removed and
+  any other free text is ignored. Location, runner error and failing API calls come from
+  the report itself. A cited ID only proves the model pointed at real evidence, not that
+  its sentence is right, so each ID is printed with its evidence for the reader to check.
+  Model text is Markdown-escaped, so it cannot add links, images or HTML.
 - Provider errors and timeouts are contained; the explanation becomes an "unavailable"
   note.
 

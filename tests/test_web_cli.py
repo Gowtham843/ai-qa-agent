@@ -97,16 +97,13 @@ class _DigestEchoClient:
         scenario = digest["failed_scenarios"][0]
         first_id = scenario["evidence"][0]["id"]
         return json.dumps({
-            "summary": "One scenario failed.",
             "scenarios": [{
                 "scenario_id": scenario["scenario_id"],
-                "what_happened": "An important element was not visible.",
-                "failure_location": "expect_visible step",
-                "involved": "UI step",
                 "confirmed_facts": [{"statement": "The visibility check failed.",
                                      "evidence": [first_id]}],
                 "possible_causes": [],
-                "next_steps": ["Check the selector against the page."],
+                "next_steps": [{"suggestion": "Check the selector against the page.",
+                                "evidence": [first_id]}],
                 "insufficient_evidence": True,
             }],
         })
@@ -145,7 +142,8 @@ def test_explain_failures_with_provider_writes_markdown_and_leaves_json_unchange
     assert _failing_run(live_server, out, "--explain-failures") == 1
     assert client.calls == 1
     explanation = (out / "failure_explanation.md").read_text()
-    assert "The visibility check failed. (evidence: scenario-03/failure)" in explanation
+    assert "The visibility check failed. (evidence: scenario-03/failure = step 2" in explanation
+    assert "**Where (runner):** step 2 (expect\\_visible)" in explanation
     assert "Insufficient evidence to suggest a cause." in explanation
     report_text = (out / "web_results.json").read_text()
     assert "explanation" not in report_text and "visibility check failed" not in report_text

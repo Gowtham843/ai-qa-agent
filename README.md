@@ -318,10 +318,12 @@ How it stays trustworthy:
   written; it cannot change `web_results.json` or the exit code. If every scenario passed,
   nothing is sent.
 - **Evidence, not invention.** Each fact sent has an evidence ID (for example
-  `scenario-03/api0`). The model must cite IDs, keep *confirmed facts* separate from
-  *possible causes* (confidence `low` or `medium` only) and say when evidence is
-  insufficient. Output is schema-validated; statements citing unknown IDs are removed and
-  counted in the file; invalid or over-confident output is rejected.
+  `scenario-03/api0`). The model returns no free text: only facts, *possible causes*
+  (confidence `low` or `medium` only) and *suggested next steps*, each citing evidence IDs.
+  Output is schema-validated; items citing unknown IDs are removed and counted in the file;
+  invalid, uncited or over-confident output is rejected. Where the failure happened, the
+  runner's error and the failing API calls are written from the report, not by the model,
+  and every cited ID is printed with its actual evidence so each statement can be checked.
 - **Failure-safe.** A missing key, provider error, timeout or invalid output writes an
   "explanation unavailable" note. The standalone command exits `1` in that case (`2` for
   an unreadable report); the web CLI's exit code still reflects only the test results.
