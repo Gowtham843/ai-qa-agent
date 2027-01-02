@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import secrets
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -69,6 +70,9 @@ SCREENSHOT_TIMEOUT_MS = 5_000
 API_POLL_INTERVAL_MS = 50
 # expect_no_failed_api_calls waits until no call is in flight and none has started for this
 # long, so calls that the last action triggered have time to be reported.
+# In a fill step, "{unique}" becomes a token that is unique per scenario and per run
+# (e.g. "3fa9c1d2-02"), so test data created on the application does not collide.
+UNIQUE_PLACEHOLDER = "{unique}"
 API_QUIET_WINDOW_MS = 300
 # After each goto/click/fill/scroll, wait until no new API call has started for this long
 # (at most ACTION_SETTLE_MAX_MS) so the calls an action triggers start inside its own
@@ -144,6 +148,7 @@ def run_web_scenarios(
         config.screenshot_dir.mkdir(parents=True, exist_ok=True)
 
     results: list[WebScenarioResult] = []
+    run_token = secrets.token_hex(4)  # makes {unique} test data differ between runs
     with sync_api.sync_playwright() as playwright:
         try:
             browser = _launch_browser(playwright, config)
@@ -154,7 +159,9 @@ def run_web_scenarios(
             ) from exc
         try:
             for index, scenario in enumerate(validated):
-                results.append(_run_scenario(sync_api, browser, scenario, index, config, policy))
+                results.append(
+                    _run_scenario(sync_api, browser, scenario, index, config, policy, run_token)
+                )
         finally:
             _safe_close(browser)
     return results
@@ -167,6 +174,7 @@ def _run_scenario(
     index: int,
     config: WebRunConfig,
     policy: NetworkPolicy,
+    run_token: str,
 ) -> WebScenarioResult:
     started = time.monotonic()
     deadline = started + config.scenario_timeout_ms / 1000
@@ -177,7 +185,12 @@ def _run_scenario(
     api_requests = []
     console_errors: list[str] = []
     blocked: list[str] = []
-    state: dict[str, Any] = {"status": None, "monitor": monitor, "action_started_ms": 0.0}
+    state: dict[str, Any] = {
+        "status": None,
+        "monitor": monitor,
+        "action_started_ms": 0.0,
+        "unique": f"{run_token}-{index + 1:02d}",
+    }
     step_results: list[WebStepResult] = []
     screenshot_path: str | None = None
     final_url: str | None = None
@@ -311,7 +324,8 @@ def _execute_step(
     elif step.action == WebAction.CLICK:
         page.locator(step.selector).click(timeout=action_timeout)
     elif step.action == WebAction.FILL:
-        page.locator(step.selector).fill(step.value or "", timeout=action_timeout)
+        value = (step.value or "").replace(UNIQUE_PLACEHOLDER, state["unique"])
+        page.locator(step.selector).fill(value, timeout=action_timeout)
     elif step.action == WebAction.EXPECT_TEXT:
         selector = step.selector or "body"
         if selector.strip().lower() == "title":

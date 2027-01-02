@@ -122,6 +122,35 @@ function go(url, opts) {
 }
 </script></body></html>"""
 
+# Browser-state pages for isolation tests: one writes state, one reports what it can see.
+_STATE_SET_PAGE = """<!DOCTYPE html><html><head><title>Set state</title></head><body>
+<script>
+document.cookie = 'visible=cookie-from-scenario; path=/';
+localStorage.setItem('k', 'local-from-scenario');
+sessionStorage.setItem('k', 'session-from-scenario');
+</script><p id="set">state written</p></body></html>"""
+
+_STATE_READ_PAGE = """<!DOCTYPE html><html><head><title>Read state</title></head><body>
+<p id="state">loading</p>
+<script>
+const seen = 'cookie=' + (document.cookie || 'none') +
+  '|local=' + (localStorage.getItem('k') || 'none') +
+  '|session=' + (sessionStorage.getItem('k') || 'none');
+fetch('/test/state/server-cookies').then(r => r.text()).then(function (names) {
+  document.getElementById('state').textContent = seen + '|server=' + (names || 'none');
+});
+</script></body></html>"""
+
+_BACKEND_FORM_PAGE = """<!DOCTYPE html><html><head><title>Order form</title></head><body>
+<input id="name"><button id="save" onclick="save()">save</button><p id="out">idle</p>
+<script>
+function save() {
+  const v = encodeURIComponent(document.getElementById('name').value);
+  fetch('/test/backend/orders/' + v, {method: 'POST'}).then(function (r) { return r.text(); })
+    .then(function () { document.getElementById('out').textContent = 'saved'; });
+}
+</script></body></html>"""
+
 _ISOLATION_PAGE = """<!DOCTYPE html><html><head><title>Isolation {name}</title></head><body>
 <script>fetch('/test/api/only-{name}').then(function(r){return r.text();}).then(function(){
 const p=document.createElement('p');
@@ -138,6 +167,36 @@ def _add_api_routes(test_app: FastAPI) -> None:
     @test_app.get("/test/isolation/{name}", response_class=HTMLResponse)
     def isolation_page(name: str):
         return _ISOLATION_PAGE.replace("{name}", name if name in ("a", "b") else "x")
+
+    @test_app.get("/test/state/set", response_class=HTMLResponse)
+    def state_set():
+        response = HTMLResponse(_STATE_SET_PAGE)
+        response.set_cookie("server_only", "http-only-value", httponly=True)
+        return response
+
+    @test_app.get("/test/state/read", response_class=HTMLResponse)
+    def state_read():
+        return _STATE_READ_PAGE
+
+    @test_app.get("/test/state/server-cookies", response_class=PlainTextResponse)
+    def state_server_cookies(request: Request):
+        return ",".join(sorted(request.cookies))
+
+    # Backend state on purpose: browser-context isolation cannot isolate this.
+    backend_orders: list[str] = []
+
+    @test_app.post("/test/backend/orders/{name}")
+    def backend_add(name: str):
+        backend_orders.append(name)
+        return {"stored": len(backend_orders)}
+
+    @test_app.get("/test/backend/form", response_class=HTMLResponse)
+    def backend_form():
+        return _BACKEND_FORM_PAGE
+
+    @test_app.get("/test/backend/orders", response_class=PlainTextResponse)
+    def backend_list():
+        return ",".join(backend_orders) or "empty"
 
     @test_app.get("/test/body-page", response_class=HTMLResponse)
     def body_page():
