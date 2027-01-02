@@ -1,0 +1,83 @@
+[
+  {
+    "name": "Landing page loads with the brand title and headline copy",
+    "description": "Read-only. Nothing is clicked, filled or ordered.",
+    "steps": [
+      {"action": "goto", "url": "https://trulymade.in/"},
+      {"action": "expect_status", "status": 200},
+      {"action": "expect_text", "selector": "title", "text": "trulymade. spread"},
+      {"action": "expect_text", "selector": "body", "text": "Almonds, cashews, pumpkin & watermelon seeds"},
+      {"action": "expect_visible", "selector": "a[href=\"/spread\"] >> nth=0"},
+      {"action": "expect_visible", "selector": "a[href=\"/lab-report\"] >> nth=0"}
+    ]
+  },
+  {
+    "name": "Landing page: scrolling reveals ingredients, nutrition facts and prices",
+    "steps": [
+      {"action": "goto", "url": "https://trulymade.in/"},
+      {"action": "scroll", "direction": "down", "amount": 1500},
+      {"action": "scroll", "direction": "down", "amount": 1500},
+      {"action": "expect_text", "selector": "body", "text": "No fillers pretending to be food."},
+      {"action": "scroll", "direction": "down", "amount": 1500},
+      {"action": "expect_text", "selector": "body", "text": "30251003121721778"},
+      {"action": "scroll", "direction": "down", "amount": 1500},
+      {"action": "expect_text", "selector": "body", "text": "₹299"},
+      {"action": "expect_text", "selector": "body", "text": "₹449"}
+    ]
+  },
+  {
+    "name": "Menu link opens the Spread product page",
+    "steps": [
+      {"action": "goto", "url": "https://trulymade.in/"},
+      {"action": "click", "selector": "a[href=\"/spread\"] >> nth=0"},
+      {"action": "expect_text", "selector": "body", "text": "Shelf life: 30 days, refrigerated"},
+      {"action": "expect_text", "selector": "body", "text": "On toast"},
+      {"action": "expect_text", "selector": "body", "text": "FSSAI Lic No"}
+    ]
+  },
+  {
+    "name": "Product API returns the 130g and 250g jars with the right prices",
+    "description": "Checks the site's own GET /api/products response body (bounded, in memory).",
+    "steps": [
+      {"action": "goto", "url": "https://trulymade.in/spread"},
+      {"action": "expect_api_call", "method": "GET", "path": "/api/products", "status": 200, "since": "scenario",
+       "json_path": "products.0.price", "json_equals": 299},
+      {"action": "expect_api_call", "method": "GET", "path": "/api/products", "since": "scenario",
+       "json_path": "products.0.size", "json_equals": "130g"},
+      {"action": "expect_api_call", "method": "GET", "path": "/api/products", "since": "scenario",
+       "json_path": "products.1.price", "json_equals": 449},
+      {"action": "expect_api_call", "method": "GET", "path": "/api/products", "since": "scenario",
+       "json_path": "products.1.active", "json_equals": true},
+      {"action": "expect_text", "selector": "body", "text": "₹449"}
+    ]
+  },
+  {
+    "name": "Spreadflow (coming soon) page renders",
+    "steps": [
+      {"action": "goto", "url": "https://trulymade.in/spreadflow"},
+      {"action": "expect_status", "status": 200},
+      {"action": "expect_text", "selector": "body", "text": "Spreadflow is our chocolate"},
+      {"action": "expect_visible", "selector": "text=Save my spot"}
+    ]
+  },
+  {
+    "name": "Lab report page renders",
+    "steps": [
+      {"action": "goto", "url": "https://trulymade.in/lab-report"},
+      {"action": "expect_status", "status": 200},
+      {"action": "expect_text", "selector": "body", "text": "Every number on our label, lab-checked."},
+      {"action": "expect_visible", "selector": "text=View report"}
+    ]
+  },
+  {
+    "name": "Browsing Home, Spread and Lab report causes no failed API calls",
+    "description": "Blocked third-party calls (analytics, ads) are ignored on purpose.",
+    "steps": [
+      {"action": "goto", "url": "https://trulymade.in/"},
+      {"action": "scroll", "direction": "down", "amount": 1200},
+      {"action": "goto", "url": "https://trulymade.in/spread"},
+      {"action": "goto", "url": "https://trulymade.in/lab-report"},
+      {"action": "expect_no_failed_api_calls", "ignore_blocked": true}
+    ]
+  }
+]
