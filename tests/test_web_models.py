@@ -23,6 +23,8 @@ def test_valid_steps_for_every_action():
         WebStep(action=WebAction.EXPECT_VISIBLE, selector="main"),
         WebStep(action=WebAction.EXPECT_STATUS, status=404),
         WebStep(action=WebAction.SCROLL, direction="down", amount=400),
+        WebStep(action=WebAction.EXPECT_API_CALL, path="/checkout"),
+        WebStep(action=WebAction.EXPECT_NO_FAILED_API_CALLS),
     ]
     assert {s.action for s in steps} == set(WebAction)
 

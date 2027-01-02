@@ -220,3 +220,35 @@ def test_redact_urls_in_free_text():
     assert "https://api.example.com/x?token=[REDACTED]" in redacted
     assert redact_urls_in_text("about:blank") == "about:blank"
     assert redact_urls_in_text("no urls here") == "no urls here"
+
+
+def test_browser_start_time_is_used_for_attribution_and_kept_out_of_reports():
+    monitor, _ = _monitor()
+    request = FakeRequest("http://127.0.0.1:8000/api/ok")
+    request.timing = {"startTime": 1_767_225_599_500.25}  # browser clock, epoch ms
+    monitor.on_request(request)
+    monitor.on_response(FakeResponse(request, 200))
+    monitor.on_request_finished(request)
+    [record] = monitor.records()
+    assert record.started_at_ms == 1_767_225_599_500.25
+    assert record.timestamp == "2025-12-31T23:59:59.500Z"
+    assert "started_at_ms" not in record.model_dump()
+
+
+@pytest.mark.parametrize("timing", [None, {"startTime": 0}, {"startTime": -1}, {}])
+def test_missing_browser_start_time_falls_back_to_event_arrival(timing):
+    monitor, _ = _monitor()
+    request = FakeRequest("http://127.0.0.1:8000/x", failure="net::ERR_FAILED")
+    if timing is not None:
+        request.timing = timing
+    monitor.on_request(request)
+    monitor.on_request_failed(request)
+    assert monitor.records()[0].started_at_ms == 1_767_225_600_000.0
+
+
+def test_last_request_time_is_tracked_even_when_records_are_dropped():
+    monitor, clock = _monitor(max_records=0)
+    clock.now = 42.0
+    monitor.on_request(FakeRequest("http://127.0.0.1:8000/x"))
+    assert monitor.dropped == 1
+    assert monitor.last_request_monotonic == 42.0

@@ -92,6 +92,7 @@ def _utc_iso(epoch_seconds: float) -> str:
 
 class _Pending:
     __slots__ = (
+        "arrived_ms",
         "endpoint",
         "method",
         "resource_type",
@@ -102,7 +103,8 @@ class _Pending:
     )
 
     def __init__(self, sequence: int, method: str, endpoint: str, resource_type: str,
-                 started: float, timestamp: str) -> None:
+                 started: float, timestamp: str, arrived_ms: float) -> None:
+        self.arrived_ms = arrived_ms
         self.sequence = sequence
         self.method = method
         self.endpoint = endpoint
@@ -132,6 +134,8 @@ class ApiMonitor:
         self._records: list[ApiRequestRecord] = []
         self._sequence = 0
         self.dropped = 0
+        self.last_request_monotonic: float | None = None
+        self._browser_start_ms: dict[int, float] = {}
 
     # -- wiring ---------------------------------------------------------------------
 
@@ -149,16 +153,19 @@ class ApiMonitor:
             resource_type = request.resource_type
             if resource_type not in API_RESOURCE_TYPES:
                 return
+            self.last_request_monotonic = self._monotonic()
             if len(self._records) + len(self._pending) >= self._max_records:
                 self.dropped += 1
                 return
+            arrived_ms = self._wall_clock() * 1000
             self._pending[request] = _Pending(
+                arrived_ms=arrived_ms,
                 sequence=self._sequence,
                 method=str(request.method)[:16],
                 endpoint=redact_url(request.url),
                 resource_type=resource_type,
                 started=self._monotonic(),
-                timestamp=_utc_iso(self._wall_clock()),
+                timestamp=_utc_iso(arrived_ms / 1000),
             )
             self._sequence += 1
 
@@ -173,7 +180,15 @@ class ApiMonitor:
             pending = self._pending.pop(request, None)
             if pending is None:
                 return
+            self._remember_browser_start(pending, request)
             self._finish(pending, ApiRequestOutcome.HTTP_RESPONSE, failure=None)
+
+    def _remember_browser_start(self, pending: _Pending, request: Any) -> None:
+        """Chromium reports when it started the request (epoch ms); 0/-1 if unknown."""
+        with contextlib.suppress(Exception):
+            start = float(request.timing["startTime"])
+            if start > 0:
+                self._browser_start_ms[pending.sequence] = start
 
     def on_request_failed(self, request: Any) -> None:
         with contextlib.suppress(Exception):
@@ -206,6 +221,7 @@ class ApiMonitor:
     ) -> ApiRequestRecord:
         if failure is not None and len(failure) > MAX_FAILURE_LENGTH:
             failure = failure[: MAX_FAILURE_LENGTH - 3] + "..."
+        started_at_ms = self._browser_start_ms.get(pending.sequence, pending.arrived_ms)
         return ApiRequestRecord(
             scenario_id=self.scenario_id,
             sequence=pending.sequence,
@@ -217,5 +233,6 @@ class ApiMonitor:
             duration_ms=duration_ms,
             failure=failure,
             blocked_by_policy=failure is not None and BLOCKED_BY_CLIENT in failure,
-            timestamp=pending.timestamp,
+            timestamp=_utc_iso(started_at_ms / 1000),
+            started_at_ms=started_at_ms,
         )

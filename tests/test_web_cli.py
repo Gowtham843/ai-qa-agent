@@ -47,7 +47,7 @@ def test_cli_json_report_structure_and_screenshot_references(live_server, tmp_pa
     assert exit_code == 1
     report = json.loads((out / "web_results.json").read_text())
 
-    assert report["schema_version"] == "1.1"
+    assert report["schema_version"] == "1.2"
     assert report["report_type"] == "web_qa"
     assert len(report["run_id"]) == 32
     assert report["status"] == "failed"

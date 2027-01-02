@@ -13,6 +13,7 @@ Network guard (best effort, not a security sandbox):
 3. After each step, the page URL is checked again.
 
 API monitoring (``web_network_monitor``) only listens to events and never changes requests.
+API assertions (``web_api_assertions``) only read those recorded, redacted records.
 
 Playwright is an optional dependency: install it with ``pip install -e ".[web]"`` and
 ``python -m playwright install chromium``.
@@ -31,6 +32,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .models import (
     MAX_WEB_ERROR_LENGTH,
+    MAX_WEB_EVIDENCE_LENGTH,
+    WEB_PAGE_ACTIONS,
+    ApiCallWindow,
     ScrollDirection,
     WebAction,
     WebScenario,
@@ -39,7 +43,22 @@ from .models import (
     WebStepResult,
     WebStepStatus,
 )
-from .web_network_monitor import ApiMonitor, redact_url, redact_urls_in_text
+from .web_api_assertions import (
+    DEFAULT_MIN_FAILED_STATUS,
+    describe_call,
+    describe_expectation,
+    failed_calls,
+    find_matching_call,
+    in_flight,
+    list_calls,
+    started_in_window,
+)
+from .web_network_monitor import (
+    MAX_API_RECORDS_PER_SCENARIO,
+    ApiMonitor,
+    redact_url,
+    redact_urls_in_text,
+)
 from .web_policy import NetworkPolicy, normalize_origin
 
 MAX_SCENARIOS_PER_RUN = 50
@@ -47,6 +66,15 @@ MAX_CONSOLE_ERRORS = 50
 MAX_BLOCKED_REQUESTS = 50
 MAX_LOG_ENTRY_LENGTH = 300
 SCREENSHOT_TIMEOUT_MS = 5_000
+API_POLL_INTERVAL_MS = 50
+# expect_no_failed_api_calls waits until no call is in flight and none has started for this
+# long, so calls that the last action triggered have time to be reported.
+API_QUIET_WINDOW_MS = 300
+# After each goto/click/fill/scroll, wait until no new API call has started for this long
+# (at most ACTION_SETTLE_MAX_MS) so the calls an action triggers start inside its own
+# window and are not attributed to the next action.
+ACTION_SETTLE_QUIET_MS = 100
+ACTION_SETTLE_MAX_MS = 1_000
 
 _NON_EMPTY = re.compile(r"\S")
 
@@ -147,7 +175,7 @@ def _run_scenario(
     api_requests = []
     console_errors: list[str] = []
     blocked: list[str] = []
-    state: dict[str, Any] = {"status": None}
+    state: dict[str, Any] = {"status": None, "monitor": monitor, "action_started_ms": 0.0}
     step_results: list[WebStepResult] = []
     screenshot_path: str | None = None
     final_url: str | None = None
@@ -177,11 +205,20 @@ def _run_scenario(
             step_started = time.monotonic()
             remaining_ms = int((deadline - step_started) * 1000)
             error: str | None = None
+            evidence: str | None = None
+            if step.action in WEB_PAGE_ACTIONS:
+                # Window start for ``since: last_action``, taken before the action runs:
+                # calls the browser started from this moment on belong to this action.
+                state["action_started_ms"] = time.time() * 1000
             if remaining_ms <= 0:
                 error = f"scenario timeout of {config.scenario_timeout_ms} ms exceeded"
             else:
                 try:
-                    _execute_step(sync_api, page, step, config, policy, state, remaining_ms)
+                    evidence = _execute_step(
+                        sync_api, page, step, config, policy, state, remaining_ms
+                    )
+                    if step.action in WEB_PAGE_ACTIONS:
+                        _settle_after_action(sync_api, page, monitor, deadline)
                 except (_StepFailure, AssertionError, sync_api.Error) as exc:
                     error = _short_error(exc)
                     if time.monotonic() >= deadline:
@@ -202,6 +239,11 @@ def _run_scenario(
                     error=error,
                     duration_ms=duration_ms,
                     screenshot_path=step_shot,
+                    evidence=(
+                        _truncate(evidence, MAX_WEB_EVIDENCE_LENGTH)
+                        if evidence is not None and error is None
+                        else None
+                    ),
                 )
             )
         final_url = redact_urls_in_text(page.url)
@@ -247,9 +289,11 @@ def _execute_step(
     policy: NetworkPolicy,
     state: dict[str, Any],
     remaining_ms: int,
-) -> None:
+) -> str | None:
+    """Run one step. Returns evidence text for API assertions, else None."""
     action_timeout = max(1, min(config.action_timeout_ms, remaining_ms))
     expect = sync_api.expect
+    evidence: str | None = None
 
     if step.action == WebAction.GOTO:
         assert step.url is not None
@@ -293,6 +337,10 @@ def _execute_step(
             page.mouse.move(viewport["width"] / 2, viewport["height"] / 2)
         delta_x, delta_y = _scroll_delta(step.direction, step.amount)
         page.mouse.wheel(delta_x, delta_y)
+    elif step.action == WebAction.EXPECT_API_CALL:
+        evidence = _expect_api_call(page, step, state, action_timeout)
+    elif step.action == WebAction.EXPECT_NO_FAILED_API_CALLS:
+        evidence = _expect_no_failed_api_calls(page, step, state, action_timeout)
     elif step.action == WebAction.EXPECT_STATUS:
         actual = state["status"]
         if actual is None:
@@ -307,6 +355,86 @@ def _execute_step(
         reason = policy.check(current)
         if reason is not None:
             raise _StepFailure(f"page ended on a disallowed URL ({redact_url(current)}): {reason}")
+    return evidence
+
+
+def _settle_after_action(sync_api: Any, page: Any, monitor: ApiMonitor, deadline: float) -> None:
+    """Let calls triggered by the action that just ran start before the next window opens."""
+    started = time.monotonic()
+    settle_deadline = min(deadline, started + ACTION_SETTLE_MAX_MS / 1000)
+    with contextlib.suppress(sync_api.Error):
+        while True:
+            last_start = max(started, monitor.last_request_monotonic or started)
+            if (time.monotonic() - last_start) * 1000 >= ACTION_SETTLE_QUIET_MS:
+                return
+            if not _poll(page, settle_deadline):
+                return
+
+
+def _poll(page: Any, deadline: float) -> bool:
+    """Let Playwright deliver events for a short while. False once the deadline has passed."""
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        return False
+    page.wait_for_timeout(min(API_POLL_INTERVAL_MS, remaining_ms))
+    return True
+
+
+def _expect_api_call(page: Any, step: WebStep, state: dict[str, Any], timeout_ms: int) -> str:
+    monitor: ApiMonitor = state["monitor"]
+    window = step.since or ApiCallWindow.LAST_ACTION
+    since_ms = state["action_started_ms"] if window == ApiCallWindow.LAST_ACTION else None
+    deadline = time.monotonic() + timeout_ms / 1000
+    while True:
+        records = monitor.records()
+        match = find_matching_call(records, step, since_ms)
+        if match.record is not None:
+            return f"matched {describe_call(match.record)}"
+        if not _poll(page, deadline):
+            break
+    window_calls = [r for r in records if started_in_window(r, since_ms)]
+    seen = match.candidates or tuple(window_calls)
+    label = "matching method/path" if match.candidates else f"in window ({window.value})"
+    message = (
+        f"no API call matched {describe_expectation(step)} within {timeout_ms} ms "
+        f"(since {window.value}); calls {label}: {list_calls(seen)}"
+    )
+    if monitor.dropped:
+        message += f"; {monitor.dropped} API calls were not recorded (limit reached)"
+    raise _StepFailure(message)
+
+
+def _expect_no_failed_api_calls(
+    page: Any, step: WebStep, state: dict[str, Any], timeout_ms: int
+) -> str:
+    monitor: ApiMonitor = state["monitor"]
+    started = time.monotonic()
+    deadline = started + timeout_ms / 1000
+    # Settle first: wait until no call is in flight and none has started for a short quiet
+    # window (bounded by the timeout). Calls that start after that are not seen, which is
+    # why this step belongs at the end of a scenario, after the UI assertions.
+    while True:
+        records = monitor.records()
+        last_start = max(started, monitor.last_request_monotonic or started)
+        quiet = (time.monotonic() - last_start) * 1000 >= API_QUIET_WINDOW_MS
+        if (quiet and not in_flight(records)) or not _poll(page, deadline):
+            break
+    min_status = step.min_status or DEFAULT_MIN_FAILED_STATUS
+    failed = failed_calls(records, min_status=min_status, ignore_blocked=bool(step.ignore_blocked))
+    pending = in_flight(records)
+    problems = []
+    if failed:
+        problems.append(f"{len(failed)} failed (status >= {min_status} or no response): "
+                        f"{list_calls(failed)}")
+    if pending:
+        problems.append(f"{len(pending)} still in flight after {timeout_ms} ms: "
+                        f"{list_calls(pending)}")
+    if monitor.dropped:
+        problems.append(f"{monitor.dropped} calls not recorded (limit "
+                        f"{MAX_API_RECORDS_PER_SCENARIO}), so the check cannot be completed")
+    if problems:
+        raise _StepFailure("API calls failed in this scenario: " + "; ".join(problems))
+    return f"{len(records)} API calls in this scenario, none failed (status >= {min_status})"
 
 
 def _install_network_guard(context: Any, policy: NetworkPolicy, blocked: list[str]) -> None:
