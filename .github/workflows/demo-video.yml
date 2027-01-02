@@ -1,0 +1,62 @@
+name: Demo video
+
+# Manual runs only: Actions tab -> "Demo video" -> "Run workflow".
+# Starts the bundled sample shop, runs real scenarios in headless Chromium while recording
+# the browser tab only (Playwright page video), and joins the recordings into one captioned
+# 1080p MP4. Captions come from web_results.json (scenario names and real PASS/FAIL).
+# One scenario in examples/demo_video.json fails on purpose to show failure evidence.
+# No secrets are used.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo-video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install project, Chromium, ffmpeg and fonts
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,web]"
+          python -m playwright install --with-deps chromium
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+      - name: Start the sample shop
+        run: |
+          uvicorn sample_shop_api.app:app --host 127.0.0.1 --port 8000 --log-level warning &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/health && break
+            sleep 1
+          done
+      - name: Run the QA agent with tab recording
+        # Exit code 1 is expected: one demo scenario fails on purpose.
+        run: |
+          set +e
+          python -m ai_qa_agent.web_cli \
+            --url http://127.0.0.1:8000/shop/api-demo --allow-localhost \
+            --scenarios examples/demo_video.json --output-dir qa_output/web \
+            --record-video qa_output/web/videos --slow-mo-ms 500 --action-timeout-ms 2000
+          status=$?
+          set -e
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+      - name: Build the MP4
+        run: python scripts/build_demo_video.py qa_output/web/web_results.json qa_output/demo.mp4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: demo-video
+          path: |
+            qa_output/demo.mp4
+            qa_output/web/web_results.json
+            qa_output/web/screenshots/
+          if-no-files-found: error
+          retention-days: 7

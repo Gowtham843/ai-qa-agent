@@ -22,7 +22,8 @@ from pydantic import BaseModel, Field
 from .models import ApiRequestOutcome, WebScenarioResult, WebStepStatus
 
 # 1.1: Day 2 (run ID, status, summary, API records). 1.2: optional ``evidence`` on steps.
-WEB_REPORT_SCHEMA_VERSION = "1.2"
+# 1.3: optional scenario ``video_path`` (only with --record-video).
+WEB_REPORT_SCHEMA_VERSION = "1.3"
 REPORT_FILENAME = "web_results.json"
 
 
@@ -114,6 +115,7 @@ def write_web_report(report: WebRunReport, report_dir: Path) -> Path:
 def _scenario_entry(result: WebScenarioResult, report_dir: Path) -> dict[str, Any]:
     entry = result.model_dump(mode="json")
     entry["screenshot_path"] = relative_path(result.screenshot_path, report_dir)
+    entry["video_path"] = relative_path(result.video_path, report_dir)
     for step in entry["steps"]:
         step["screenshot_path"] = relative_path(step["screenshot_path"], report_dir)
     entry["failure"] = _failure(entry)

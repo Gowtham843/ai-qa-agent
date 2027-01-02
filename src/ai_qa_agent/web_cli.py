@@ -56,6 +56,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--action-timeout-ms", type=int, default=5_000)
     parser.add_argument("--scenario-timeout-ms", type=int, default=60_000)
     parser.add_argument(
+        "--record-video",
+        type=Path,
+        metavar="DIR",
+        help="Record one video of the browser tab per scenario into DIR (demo aid; off by "
+        "default). Only page content is recorded.",
+    )
+    parser.add_argument("--slow-mo-ms", type=int, default=0,
+                        help="Slow every browser operation by N ms (0 to 2000; demo aid).")
+    parser.add_argument(
         "--explain-failures",
         action="store_true",
         help="After the run, ask an AI model (your own OPENROUTER_API_KEY) to explain "
@@ -81,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
             action_timeout_ms=args.action_timeout_ms,
             scenario_timeout_ms=args.scenario_timeout_ms,
             screenshot_dir=args.output_dir / "screenshots",
+            video_dir=args.record_video,
+            slow_mo_ms=args.slow_mo_ms,
         )
         started = time.monotonic()
         results = run_web_scenarios(scenarios, config)

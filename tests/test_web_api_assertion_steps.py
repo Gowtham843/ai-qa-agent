@@ -285,7 +285,7 @@ def test_cli_report_includes_evidence_and_no_sensitive_values(live_server, tmp_p
     assert exit_code == 0
     text = (out / "web_results.json").read_text()
     report = json.loads(text)
-    assert report["schema_version"] == "1.2"
+    assert report["schema_version"] == "1.3"
     demo = next(s for s in report["results"] if s["name"] == "demo buy")
     assert demo["steps"][2]["evidence"].startswith("matched #0 POST ")
     assert all("evidence" in step for s in report["results"] for step in s["steps"])

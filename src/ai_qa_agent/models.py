@@ -440,6 +440,7 @@ class WebScenarioResult(BaseModel):
     blocked_requests: list[str] = Field(default_factory=list)
     final_url: str | None = None
     screenshot_path: str | None = None
+    video_path: str | None = None  # only with --record-video
     duration_ms: int = Field(default=0, ge=0)
     error: str | None = Field(default=None, max_length=MAX_WEB_ERROR_LENGTH)
     api_requests: list[ApiRequestRecord] = Field(default_factory=list)

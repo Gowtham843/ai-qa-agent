@@ -67,6 +67,10 @@ MAX_CONSOLE_ERRORS = 50
 MAX_BLOCKED_REQUESTS = 50
 MAX_LOG_ENTRY_LENGTH = 300
 SCREENSHOT_TIMEOUT_MS = 5_000
+# Tab recordings: a small 16:9 viewport recorded at the same size, so page text stays large
+# when the demo script scales it up into a 1080p video. (Playwright draws a higher pixel
+# density page at CSS size in a corner of the frame, so device_scale_factor is not used.)
+VIDEO_SIZE = {"width": 960, "height": 540}
 API_POLL_INTERVAL_MS = 50
 # expect_no_failed_api_calls waits until no call is in flight and none has started for this
 # long, so calls that the last action triggered have time to be reported.
@@ -95,6 +99,11 @@ class WebRunConfig(BaseModel):
     scenario_timeout_ms: int = Field(default=60_000, ge=1_000, le=600_000)
     screenshot_dir: Path | None = Path("qa_output") / "web" / "screenshots"
     chromium_sandbox: bool = False
+    # Optional demo aids, off by default. ``video_dir`` records one video per scenario of the
+    # browser tab only (Playwright page video); ``slow_mo_ms`` slows every browser operation
+    # so recordings are easy to follow.
+    video_dir: Path | None = None
+    slow_mo_ms: int = Field(default=0, ge=0, le=2_000)
 
     @field_validator("allowed_origins")
     @classmethod
@@ -128,7 +137,9 @@ def _load_playwright() -> Any:
 
 def _launch_browser(playwright: Any, config: WebRunConfig) -> Any:
     """Launch headless Chromium. Kept separate so tests can observe the browser object."""
-    return playwright.chromium.launch(headless=True, chromium_sandbox=config.chromium_sandbox)
+    return playwright.chromium.launch(
+        headless=True, chromium_sandbox=config.chromium_sandbox, slow_mo=config.slow_mo_ms
+    )
 
 
 def run_web_scenarios(
@@ -146,6 +157,8 @@ def run_web_scenarios(
     sync_api = _load_playwright()
     if config.screenshot_dir is not None:
         config.screenshot_dir.mkdir(parents=True, exist_ok=True)
+    if config.video_dir is not None:
+        config.video_dir.mkdir(parents=True, exist_ok=True)
 
     results: list[WebScenarioResult] = []
     run_token = secrets.token_hex(4)  # makes {unique} test data differ between runs
@@ -194,8 +207,17 @@ def _run_scenario(
     step_results: list[WebStepResult] = []
     screenshot_path: str | None = None
     final_url: str | None = None
+    video_path: str | None = None
+    page = None
 
-    context = browser.new_context(accept_downloads=False, service_workers="block")
+    context_options: dict[str, Any] = {"accept_downloads": False, "service_workers": "block"}
+    if config.video_dir is not None:
+        context_options.update(
+            viewport=VIDEO_SIZE,
+            record_video_dir=str(config.video_dir),
+            record_video_size=VIDEO_SIZE,
+        )
+    context = browser.new_context(**context_options)
     try:
         context.set_default_navigation_timeout(config.navigation_timeout_ms)
         context.set_default_timeout(config.action_timeout_ms)
@@ -267,6 +289,8 @@ def _run_scenario(
         # rather than as failures caused by our own shutdown.
         api_requests = monitor.records()
         _safe_close(context)
+        if config.video_dir is not None and page is not None:
+            video_path = _save_video(page, config.video_dir, scenario_id)
 
     return WebScenarioResult(
         scenario_id=scenario_id,
@@ -276,10 +300,25 @@ def _run_scenario(
         blocked_requests=blocked,
         final_url=final_url,
         screenshot_path=screenshot_path,
+        video_path=video_path,
         duration_ms=int((time.monotonic() - started) * 1000),
         api_requests=api_requests,
         api_requests_dropped=monitor.dropped,
     )
+
+
+def _save_video(page: Any, video_dir: Path, scenario_id: str) -> str | None:
+    """Move the finished tab recording to ``<video_dir>/<scenario_id>.webm``."""
+    destination = video_dir / f"{scenario_id}.webm"
+    try:
+        video = page.video
+        if video is None:
+            return None
+        video.save_as(str(destination))
+        video.delete()  # remove Playwright's randomly named copy
+    except Exception:  # noqa: BLE001 - a missing video must not hide the test results
+        return str(destination) if destination.is_file() else None
+    return str(destination)
 
 
 def scenario_id_for(index: int) -> str:
