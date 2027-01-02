@@ -1,0 +1,26 @@
+[
+  {
+    "name": "Product API returns the expected JSON fields",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/api-demo"},
+      {"action": "click", "selector": "#load-product"},
+      {"action": "expect_api_call", "method": "GET", "path": "/products/*", "status": 200,
+       "json_path": "name", "json_equals": "Keyboard"},
+      {"action": "expect_api_call", "method": "GET", "path": "/products/*",
+       "json_path": "stock", "json_exists": true}
+    ]
+  },
+  {
+    "name": "Checkout response body says accepted",
+    "description": "The HTTP 2xx and the business result in the body are checked separately.",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/api-demo"},
+      {"action": "click", "selector": "#buy"},
+      {"action": "expect_api_call", "method": "POST", "path": "/checkout", "status": 200,
+       "json_path": "status", "json_equals": "accepted"},
+      {"action": "expect_api_call", "method": "POST", "path": "/checkout",
+       "json_path": "error", "json_exists": false},
+      {"action": "expect_no_failed_api_calls"}
+    ]
+  }
+]

@@ -9,7 +9,8 @@ based only on real runner evidence.
 - **Phase 1 pipeline:** diff → deterministic offline plan → trusted `pytest` run →
   `qa_report.md` + `qa_result.json`.
 - **Web QA engine (optional):** declarative scenarios in headless Chromium with a network
-  guard, passive API monitoring, failure screenshots and a versioned `web_results.json`.
+  guard, passive API monitoring, API assertions (status, timing and JSON response-body
+  checks), failure screenshots and a versioned `web_results.json`.
 - **AI failure explanations (optional):** `--explain-failures` asks an OpenRouter model,
   with *your own* API key, to explain failed scenarios in `failure_explanation.md`. It never
   changes pass/fail or `web_results.json`.
@@ -19,11 +20,32 @@ based only on real runner evidence.
 Not implemented: GitHub PR automation, AI-planned web scenarios, execution of generated
 test code, a sandbox for untrusted code, mobile testing, LangGraph orchestration.
 
+## How it works
+
+```text
+scenario JSON ──► validate (Pydantic) ──► network policy (allow-list) ──► for each scenario:
+   fresh browser context ─► run steps in headless Chromium ─► passive API monitor records
+   fetch/XHR calls ─► on failure: screenshot + evidence ─► close the context
+                                  │
+                                  ▼
+            web_results.json (deterministic: pass/fail, evidence, API records)
+                                  │   only with --explain-failures and your own key
+                                  ▼
+            failure_explanation.md (AI text; cannot change results or the exit code)
+```
+
+Scenarios are plain data, never code: the executor supports only the actions listed under
+[Writing scenarios](#writing-scenarios), so no generated code is executed. The runner, not
+an LLM, decides pass or fail. The exit code of `web_cli` is `0` if every scenario passed,
+`1` if any failed, and `2` for usage errors.
+
 ## Contents
 
 - [Installation](#installation)
 - [Basic usage: Phase 1 pipeline](#basic-usage-phase-1-pipeline)
-- [Browser QA](#browser-qa-optional)
+- [Browser QA](#browser-qa-optional): [scenarios](#writing-scenarios),
+  [API assertions](#api-assertions), [response-body assertions](#response-body-assertions),
+  [scenario isolation](#scenario-isolation), [reports](#reports-and-screenshots)
 - [Optional AI configuration](#optional-ai-configuration)
 - [Running tests](#running-tests)
 - [GitHub Actions (manual)](#github-actions-manual-runs-only)
@@ -128,12 +150,12 @@ credentials. Fields an action does not use are rejected.
 | --- | --- | --- |
 | `goto` | `url` | Navigates (blocked before any request if the origin is not allowed) |
 | `click` | `selector` | Clicks the element |
-| `fill` | `selector`, `value` | Types into an input |
+| `fill` | `selector`, `value` | Types into an input. `{unique}` in `value` becomes a per-scenario, per-run token, see [Scenario isolation](#scenario-isolation) |
 | `expect_text` | `selector` (default `body`), `text` (optional) | Element contains `text`, or is not empty. Selector `title` checks the document title |
 | `expect_visible` | `selector` | Element is visible |
 | `expect_status` | `status` | Status of the latest main-frame document response (`goto` or a form submission) |
 | `scroll` | `direction`, `amount`, `selector` (optional) | Mouse-wheel scroll, see below |
-| `expect_api_call` | `path`; optional `method`, `status` or `status_class`, `max_duration_ms`, `since` | A matching API call happened, see [API assertions](#api-assertions) |
+| `expect_api_call` | `path`; optional `method`, `status` or `status_class`, `max_duration_ms`, `since`, and a body check (`json_path` with `json_equals` or `json_exists`) | A matching API call happened, see [API assertions](#api-assertions) and [response-body assertions](#response-body-assertions) |
 | `expect_no_failed_api_calls` | optional `min_status`, `ignore_blocked` | No API call in the scenario failed, see [API assertions](#api-assertions) |
 
 **Scroll** takes a `direction` (`up`, `down`, `left`, `right`) and an `amount` in pixels
@@ -149,7 +171,8 @@ for scrolling to finish, so follow it with an assertion, which waits for its con
 ### API monitoring
 
 Every scenario passively records the page's `fetch` and `XMLHttpRequest` calls (documents,
-images, scripts and so on are ignored). Example record:
+images, scripts and so on are ignored). Reports hold metadata only: never headers, request
+bodies or response bodies. Example record:
 
 ```json
 {
@@ -185,9 +208,10 @@ overhead; it is not server timing.
 API calls are the page's `fetch` and `XMLHttpRequest` requests (Playwright resource types
 `fetch` and `xhr`). Page navigations and HTML form submissions, scripts, images,
 stylesheets, fonts, media, beacons (`navigator.sendBeacon`), EventSource streams and
-WebSockets are not API calls. Assertions only read the recorded, redacted call metadata
-(method, redacted URL, status, timing); they never read headers or bodies and never change
-requests.
+WebSockets are not API calls. Assertions read the recorded, redacted call metadata
+(method, redacted URL, status, timing) and, only for
+[response-body assertions](#response-body-assertions), a bounded copy of the response body.
+They never read headers and never change requests.
 
 **`expect_api_call`** waits (up to the action timeout) for a finished call that matches:
 
@@ -225,8 +249,8 @@ page to finish) when checking the whole scenario: calls that start after it runs
 checked.
 
 **HTTP status is not business success.** A `2xx` only says the server answered without an
-HTTP error; response bodies are not read. Assert the business outcome separately through
-the page, for example with `expect_text`, as in `examples/sample_shop_api_assertions.json`:
+HTTP error. Assert the business outcome through the page (for example `expect_text`) or
+through the response body (next section), as in `examples/sample_shop_api_assertions.json`:
 
 ```json
 {"action": "click", "selector": "#buy"},
@@ -235,7 +259,7 @@ the page, for example with `expect_text`, as in `examples/sample_shop_api_assert
 {"action": "expect_no_failed_api_calls"}
 ```
 
-Run the API examples against the sample shop (started as in [Run the demo](#run-the-demo)):
+Run the API examples (`sample_shop_api_assertions.json`, `sample_shop_api_body_assertions.json`) against the sample shop (started as in [Run the demo](#run-the-demo)):
 
 ```bash
 python -m ai_qa_agent.web_cli --url http://127.0.0.1:8000/shop/api-demo --allow-localhost \
@@ -247,9 +271,71 @@ metadata, for example
 `matched #0 POST http://127.0.0.1:8000/checkout -> 200 in 12 ms`. Failing steps list the
 nearest calls that were seen instead.
 
+### Response-body assertions
+
+`expect_api_call` can also check **one field of a JSON response body**. Add `json_path` and
+exactly one of `json_equals` or `json_exists`:
+
+| Field | Meaning |
+| --- | --- |
+| `json_path` | Dot-separated object keys and list indexes, for example `status` or `items.0.id` (letters, digits, `_`, `-`; no brackets, wildcards or `$`) |
+| `json_equals` | Expected string, number or boolean (`"accepted"`, `3`, `49.5`, `true`). Compared by JSON type: `"3"` does not equal `3`, and `true` does not equal `1` (an int matches an equal float). JSON `null`, objects and lists cannot be compared; use `json_exists` |
+| `json_exists` | `true`: the field is present (its value may be `null`). `false`: the field must be absent |
+
+```json
+{"action": "click", "selector": "#buy"},
+{"action": "expect_api_call", "method": "POST", "path": "/checkout", "status": 200,
+ "json_path": "status", "json_equals": "accepted"},
+{"action": "expect_api_call", "path": "/checkout", "json_path": "total", "json_exists": true}
+```
+
+The call must match the path, method, status and timing rules **and** the body check; if an
+earlier call matches only the first part, later calls are still considered. How the body is
+handled, exactly:
+
+- It is read **only** for scenarios that contain a body check, when the call finishes.
+- At most 64 KiB (65536 bytes): a larger response, a non-UTF-8 response, or a body the
+  browser no longer has fails the step with a reason ("response larger than ...").
+- It is kept in memory for the assertion only and is **never** written to
+  `web_results.json`, the screenshots or the AI digest.
+- An empty or invalid JSON body, a missing field, a wrong type and a wrong value each fail
+  the step with a short message. Messages name the path, the expected value and the JSON
+  type found (`field 'status' (a string) does not equal the expected value`), but **never
+  the actual value**. Passing steps record `evidence` such as `... ; json status ok`.
+- Do not assert on secret fields: the *expected* value you write is part of the scenario
+  file and of failure messages.
+- Response bodies from third-party origins are only readable for origins the network
+  guard allows, like any other request.
+
+### Scenario isolation
+
+What **is** isolated (tested in `tests/test_scenario_isolation.py`): every scenario runs in
+its own Playwright browser context, created fresh and closed when the scenario ends,
+whether it passed, failed, timed out or hit an unexpected error. Cookies (including
+HttpOnly ones), `localStorage`, `sessionStorage` and the browser cache therefore never
+carry over from one scenario to the next, including after a failed or timed-out scenario.
+Service workers are blocked and downloads are disabled.
+
+What is **not** isolated:
+
+- **Backend state.** All scenarios talk to the same server and database. Data one scenario
+  creates (orders, users, cart rows) is visible to later scenarios and to other users, and
+  it is **not** cleaned up. A test in the suite demonstrates this leak on purpose. There
+  are no setup or teardown hooks, and the tool never deletes data on your application.
+- Anything on other origins or in the operating system (the browser is headless and
+  launched per run, but shares the machine and network).
+- Scenarios run one after another in one browser process; there is no parallel mode.
+
+What helps: `{unique}` inside a `fill` value is replaced by a token that is unique per
+scenario and per run (for example `3fa9c1d2-02`), so `"value": "user-{unique}@example.test"`
+creates distinct data each time. Use it for names, emails and order references; for real
+cleanup, reset the test environment outside this tool (a disposable database, a seed
+script, or a test-only reset endpoint), and never point scenarios at production.
+
 ### Reports and screenshots
 
-`<output-dir>/web_results.json` (schema `1.2`; `1.2` added the optional step `evidence`):
+`<output-dir>/web_results.json` (schema `1.2`; `1.2` added the optional step `evidence`;
+response-body assertions change no field, so the schema is unchanged):
 
 ```text
 schema_version      "1.2"
@@ -293,6 +379,15 @@ export OPENROUTER_BASE_URL="https://openrouter.ai/api/v1"   # optional, this is 
 `.env.example` lists the same variables. The project does **not** load `.env` files
 automatically; to use one, copy it to `.env` (already gitignored) and load it into your
 shell, for example `set -a; source .env; set +a`.
+
+### Environment variables
+
+| Variable | Used by | Default |
+| --- | --- | --- |
+| `OPENROUTER_API_KEY` | AI features only. Never written to reports or logs | unset: AI features are skipped |
+| `OPENROUTER_MODEL` | AI features | `openai/gpt-4o-mini` |
+| `OPENROUTER_BASE_URL` | AI features | `https://openrouter.ai/api/v1` |
+| `AI_QA_REQUIRE_BROWSER` | tests: `1` turns a missing Chromium into a failure | unset |
 
 ### AI failure explanations
 
@@ -358,6 +453,24 @@ print(plan.model_dump_json(indent=2))
 - The plan is never executed and never marks anything as passed.
 - Never commit keys. The test suite and CI need no key.
 
+### How the OpenRouter integration is tested
+
+`tests/test_openrouter_http_flow.py` runs the real `OpenRouterClient` over real HTTP against
+a local stand-in server. It checks the request actually sent (URL, `Authorization: Bearer`
+header, JSON body, key never in the body), a successful reply, invalid key (401), server
+errors (502, 429), timeouts, non-JSON replies, replies without `choices`, empty content, and
+malformed or invented model output. Through the CLI it also checks that an explanation
+(good, failing or absent) never changes the results or the exit code. None of this needs a
+network or a key, so normal CI runs it.
+
+What this does **not** prove is that the live OpenRouter service accepts the request today.
+`tests/test_openrouter_live.py` does that with your own key, and is skipped without one:
+
+```bash
+read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY   # hidden prompt
+python -m pytest tests/test_openrouter_live.py -q          # two tiny requests
+```
+
 ## Running tests
 
 ```bash
@@ -404,9 +517,12 @@ This project is **not** a security sandbox. In short:
   (origin allow-list, redirect checks, private/metadata address blocking) is best-effort:
   DNS rebinding is not fully prevented, redirects inside web workers are not checked, and
   Chromium's OS sandbox is off by default.
-- API monitoring never reads headers or bodies and redacts query values, fragments and
-  token-like path segments, but short secrets in paths and text a page writes to the
-  console can still appear in reports.
+- API monitoring never reads headers and redacts query values, fragments and token-like
+  path segments, but short secrets in paths and text a page writes to the console can
+  still appear in reports. Response bodies are read only for scenarios with a JSON body
+  assertion (at most 64 KiB, in memory, never written to a report).
+- Scenario isolation covers the browser only (fresh context per scenario). Application
+  backend data is shared between scenarios and is not cleaned up.
 - Optional AI planning sends the diff to a third party; optional failure explanations
   send a redacted digest of failed scenarios to a third party.
 
@@ -424,7 +540,7 @@ Details, and how to report a vulnerability, are in [`docs/SECURITY.md`](docs/SEC
 | `web_policy.py` | Origin allow-list and private/metadata address blocking |
 | `web_executor.py` | Runs web scenarios in Playwright |
 | `web_network_monitor.py` | Passive fetch/XHR monitoring with redaction |
-| `web_api_assertions.py` | Matching rules for `expect_api_call` / `expect_no_failed_api_calls` |
+| `web_api_assertions.py` | Matching rules for `expect_api_call` (incl. JSON body checks) / `expect_no_failed_api_calls` |
 | `web_offline_planner.py` | Deterministic page checks |
 | `web_report.py`, `web_cli.py` | `web_results.json` and the browser CLI |
 | `sample_shop_api/` | Deterministic demo app (JSON API + HTML pages) |

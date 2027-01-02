@@ -272,3 +272,13 @@ def test_real_sample_api_checkout_body(live_server, tmp_path):
          "json_exists": True},
     ))
     assert results[0].passed, results[0].steps
+
+
+@pytest.mark.usefixtures("browser_available")
+def test_shipped_body_assertion_example_passes_against_the_sample_shop(live_server, tmp_path):
+    from pathlib import Path
+
+    raw = (Path(__file__).parent.parent / "examples" / "sample_shop_api_body_assertions.json")
+    scenarios = json.loads(raw.read_text().replace("http://127.0.0.1:8000", live_server))
+    results = _run(live_server, tmp_path, *[WebScenario.model_validate(s) for s in scenarios])
+    assert [r.passed for r in results] == [True, True], [r.steps for r in results]
