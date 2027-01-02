@@ -96,3 +96,61 @@ def test_renders_a_1080p_mp4_from_real_recordings(tmp_path):
                             "stream=width,height,codec_name", "-of", "csv=p=0", str(out)],
                            capture_output=True, text=True, check=True).stdout.strip()
     assert probe == "h264,1920,1080"
+
+
+# -- intro / outro cards --------------------------------------------------------------------
+
+
+def test_intro_card_has_only_static_facts_and_fits_the_frame():
+    lines = demo.intro_lines()
+    text = " ".join(t for t, _, _ in lines)
+    assert "AI QA Agent" in text and "decided by the test runner, not by AI" in text
+    assert all(len(t) * size * 0.62 < demo.WIDTH * 0.95 for t, size, _ in lines if t)
+
+
+def test_outro_counts_come_from_the_report_not_from_constants():
+    report = {"results": [PASSED, dict(PASSED, status="passed"),
+                          dict(FAILED, name="Intentional failure: expects 201")]}
+    text = " ".join(t for t, _, _ in demo.outro_lines(report))
+    assert "2 of 3 scenarios passed" in text and "was planned" in text
+    assert demo.POINTER in text
+
+
+def test_outro_does_not_call_a_real_failure_planned():
+    report = {"results": [PASSED, dict(FAILED, name="Checkout broke")]}
+    text = " ".join(t for t, _, _ in demo.outro_lines(report))
+    assert "1 of 2 scenarios passed" in text and "planned" not in text
+    assert "exact API call" in text
+
+
+def test_outro_for_an_all_green_run_makes_no_failure_claims():
+    text = " ".join(t for t, _, _ in demo.outro_lines({"results": [PASSED]}))
+    assert "1 of 1 scenarios passed" in text and "planned" not in text and "red scenario" not in text
+
+
+def test_card_command_uses_text_files_and_fades():
+    command = demo.card_command([(Path("a.txt"), 50, "white", 400)], 5.5, Path("o.mp4"), "/f.ttf")
+    filters = command[command.index("-vf") + 1]
+    assert "textfile=a.txt" in filters and "fade=t=in" in filters and "fade=t=out:st=5.1" in filters
+    assert "color=c=0x16181d:s=1920x1080" in " ".join(command)
+
+
+@pytest.mark.skipif(not _has_x264(), reason="ffmpeg with libx264 not installed")
+def test_cards_add_intro_and_outro_and_no_cards_removes_them(tmp_path):
+    videos = tmp_path / "videos"
+    videos.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=960x540:d=1",
+                    "-c:v", "libvpx", str(videos / "scenario-01.webm")], check=True)
+    report = tmp_path / "web_results.json"
+    report.write_text(json.dumps({"results": [PASSED]}))
+
+    def duration(path):
+        return float(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+             str(path)], capture_output=True, text=True, check=True).stdout)
+
+    with_cards, plain = tmp_path / "cards.mp4", tmp_path / "plain.mp4"
+    assert demo.main([str(report), str(with_cards)]) == 0
+    assert demo.main([str(report), str(plain), "--no-cards"]) == 0
+    extra = duration(with_cards) - duration(plain)
+    assert abs(extra - (demo.INTRO_SECONDS + demo.OUTRO_SECONDS)) < 0.5

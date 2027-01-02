@@ -159,7 +159,13 @@ python scripts/build_demo_video.py qa_output/web/web_results.json qa_output/demo
 1920x1080 MP4 with captions taken from the report: each scenario's name and real
 PASS/FAIL, plus the runner's error line for failed scenarios. `examples/demo_video.json`
 includes one scenario that **fails on purpose** (it expects HTTP 201 from checkout, which
-returns 200) to show failure evidence, so that run exits with code 1.
+returns 200) to show failure evidence, so that run exits with code 1, and one scenario that
+uses a JSON response-body check.
+
+The video starts with an intro card (what the tool is) and ends with a card built from the
+report's real counts (how many scenarios passed, and a pointer to the repository). Only
+when a failed scenario's name contains "intentional" does the card say the failure was
+planned. `--no-cards` leaves both cards out. The video has no voice-over.
 
 The manual **Demo video** workflow (`.github/workflows/demo-video.yml`) does the same on
 GitHub: Actions tab → **Demo video** → **Run workflow**, then download the `demo-video`

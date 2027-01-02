@@ -1,6 +1,6 @@
 [
   {
-    "name": "Checkout a keyboard through the HTML form",
+    "name": "Buy 2 keyboards through the HTML checkout form",
     "steps": [
       {"action": "goto", "url": "http://127.0.0.1:8000/shop/products/1"},
       {"action": "expect_status", "status": 200},
@@ -11,7 +11,7 @@
     ]
   },
   {
-    "name": "Checkout API returns 2xx and the page confirms the order",
+    "name": "Buy via the API: backend answers 2xx and the page confirms the order",
     "steps": [
       {"action": "goto", "url": "http://127.0.0.1:8000/shop/api-demo"},
       {"action": "click", "selector": "#load-product"},
@@ -20,6 +20,16 @@
       {"action": "expect_api_call", "method": "POST", "path": "/checkout", "status_class": "2xx"},
       {"action": "expect_text", "selector": "#api-result", "text": "Order accepted"},
       {"action": "expect_no_failed_api_calls"}
+    ]
+  },
+  {
+    "name": "API response body check: checkout JSON says status = accepted",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/api-demo"},
+      {"action": "click", "selector": "#buy"},
+      {"action": "expect_api_call", "method": "POST", "path": "/checkout", "status": 200,
+       "json_path": "status", "json_equals": "accepted"},
+      {"action": "expect_text", "selector": "#api-result", "text": "Order accepted"}
     ]
   },
   {

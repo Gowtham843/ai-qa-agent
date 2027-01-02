@@ -4,6 +4,9 @@ Demo tooling only (not part of the package). Every caption is taken from the rea
 the scenario name and its deterministic PASS/FAIL status. Requires ffmpeg with libx264.
 
     python scripts/build_demo_video.py qa_output/web/web_results.json qa_output/demo.mp4
+
+An intro card (what the tool is) and an outro card (the real result counts from the report)
+are added so the video makes sense without narration; ``--no-cards`` leaves them out.
 """
 
 from __future__ import annotations
@@ -29,6 +32,49 @@ FONT_CANDIDATES = (
 HEADER = "AI QA Agent - real Playwright run (browser tab only)"
 MAX_CAPTION = 90
 MAX_ERROR = 160
+INTRO_SECONDS, OUTRO_SECONDS = 5.5, 7.5
+WHITE, GREY, GREEN, AMBER = "white", "0xaab0bd", "0x81c784", "0xffcc80"
+POINTER = "github.com/Gowtham843/ai-qa-agent"
+
+
+def intro_lines() -> list[tuple[str, int, str]]:
+    """(text, font size, colour) per line. Static facts about the tool, no run data."""
+    return [
+        ("AI QA Agent", 104, WHITE),
+        ("Tests websites and APIs like a robot user", 54, WHITE),
+        ("", 30, WHITE),
+        ("Open source.  Real browser.  Tests are plain JSON.", 40, GREY),
+        ("PASS or FAIL is decided by the test runner, not by AI.", 40, GREY),
+        ("", 30, WHITE),
+        ("Next: a real run against a demo shop, recorded from the browser tab.", 32, AMBER),
+    ]
+
+
+def outro_lines(report: dict) -> list[tuple[str, int, str]]:
+    """Closing card built from the real counts in the report."""
+    results = [r for r in report.get("results") or [] if r.get("video_path")]
+    passed = sum(1 for r in results if r.get("status") == "passed")
+    failed = [r for r in results if r.get("status") != "passed"]
+    lines = [(f"Result of this run: {passed} of {len(results)} scenarios passed", 56,
+              GREEN if not failed else WHITE)]
+    if failed and any("intentional" in str(r.get("name", "")).lower() for r in failed):
+        lines += [
+            ("The red scenario was planned: the demo expects HTTP 201 and the API returns 200.",
+             36, AMBER),
+            ("This is what a real bug looks like: the exact call, the runner's error, a screenshot.",
+             36, AMBER),
+        ]
+    elif failed:
+        failure_note = "Each failure comes with the exact API call, the runner's error and a screenshot."
+        lines.append((failure_note, 36, AMBER))
+    lines += [
+        ("", 30, WHITE),
+        ("Optional AI only explains failures (your own key). It never changes PASS or FAIL.",
+         34, GREY),
+        ("", 30, WHITE),
+        (POINTER, 46, WHITE),
+    ]
+    return lines
 
 
 def caption_for(result: dict, number: int, total: int) -> str:
@@ -91,10 +137,44 @@ def segment_command(video: Path, header_file: Path, caption_file: Path, font: st
             "-pix_fmt", "yuv420p", str(output)]
 
 
+def card_command(lines: list[tuple[Path, int, str, int]], seconds: float, output: Path,
+                 font: str) -> list[str]:
+    """A solid card with centred text lines: (text file, size, colour, y centre) per line."""
+    filters = [
+        f"drawtext=fontfile={font}:textfile={path}:fontsize={size}:fontcolor={color}:"
+        f"x=(w-text_w)/2:y={y}-text_h/2"
+        for path, size, color, y in lines
+    ]
+    filters.append(f"fade=t=in:st=0:d=0.4,fade=t=out:st={seconds - 0.4}:d=0.4")
+    return ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+            f"color=c=0x16181d:s={WIDTH}x{HEIGHT}:r={FPS}:d={seconds}",
+            "-vf", ",".join(filters), "-an", "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", "20", "-pix_fmt", "yuv420p", str(output)]
+
+
+def render_card(lines: list[tuple[str, int, str]], seconds: float, work: Path, name: str,
+                font: str) -> Path:
+    total = sum(int(size * 1.7) for _, size, _ in lines)
+    y = (HEIGHT - total) // 2
+    placed = []
+    for index, (text, size, color) in enumerate(lines):
+        step = int(size * 1.7)
+        if text:
+            path = work / f"{name}{index}.txt"
+            path.write_text(text, encoding="utf-8")
+            placed.append((path, size, color, y + step // 2))
+        y += step
+    output = work / f"{name}.mp4"
+    subprocess.run(card_command(placed, seconds, output, font), check=True)
+    return output
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("report", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--no-cards", action="store_true",
+                        help="omit the intro and outro cards")
     args = parser.parse_args(argv)
 
     if shutil.which("ffmpeg") is None:
@@ -116,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
         header = work / "header.txt"
         header.write_text(HEADER, encoding="utf-8")
         parts = []
+        if not args.no_cards:
+            parts.append(render_card(intro_lines(), INTRO_SECONDS, work, "intro", font))
         for index, (video, caption, error) in enumerate(items):
             caption_file = work / f"caption{index}.txt"
             caption_file.write_text(caption, encoding="utf-8")
@@ -127,6 +209,8 @@ def main(argv: list[str] | None = None) -> int:
             command = segment_command(video, header, caption_file, font, part, error_file)
             subprocess.run(command, check=True)
             parts.append(part)
+        if not args.no_cards:
+            parts.append(render_card(outro_lines(report), OUTRO_SECONDS, work, "outro", font))
         listing = work / "parts.txt"
         listing.write_text("".join(f"file '{p}'\n" for p in parts), encoding="utf-8")
         args.output.parent.mkdir(parents=True, exist_ok=True)
