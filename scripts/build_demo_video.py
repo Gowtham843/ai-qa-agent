@@ -37,7 +37,7 @@ WHITE, GREY, GREEN, AMBER = "white", "0xaab0bd", "0x81c784", "0xffcc80"
 POINTER = "github.com/Gowtham843/ai-qa-agent"
 
 
-def intro_lines() -> list[tuple[str, int, str]]:
+def intro_lines(subject: str = "a demo shop") -> list[tuple[str, int, str]]:
     """(text, font size, colour) per line. Static facts about the tool, no run data."""
     return [
         ("AI QA Agent", 104, WHITE),
@@ -46,7 +46,7 @@ def intro_lines() -> list[tuple[str, int, str]]:
         ("Open source.  Real browser.  Tests are plain JSON.", 40, GREY),
         ("PASS or FAIL is decided by the test runner, not by AI.", 40, GREY),
         ("", 30, WHITE),
-        ("Next: a real run against a demo shop, recorded from the browser tab.", 32, AMBER),
+        (f"Next: a real run against {subject}, recorded from the browser tab.", 32, AMBER),
     ]
 
 
@@ -173,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("report", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--subject", default="a demo shop",
+                        help='what was tested, shown on the intro card (default "a demo shop")')
     parser.add_argument("--no-cards", action="store_true",
                         help="omit the intro and outro cards")
     args = parser.parse_args(argv)
@@ -197,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         header.write_text(HEADER, encoding="utf-8")
         parts = []
         if not args.no_cards:
-            parts.append(render_card(intro_lines(), INTRO_SECONDS, work, "intro", font))
+            parts.append(render_card(intro_lines(args.subject), INTRO_SECONDS, work, "intro", font))
         for index, (video, caption, error) in enumerate(items):
             caption_file = work / f"caption{index}.txt"
             caption_file.write_text(caption, encoding="utf-8")

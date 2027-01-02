@@ -165,7 +165,8 @@ uses a JSON response-body check.
 The video starts with an intro card (what the tool is) and ends with a card built from the
 report's real counts (how many scenarios passed, and a pointer to the repository). Only
 when a failed scenario's name contains "intentional" does the card say the failure was
-planned. `--no-cards` leaves both cards out. The video has no voice-over.
+planned. `--subject "..."` names what was tested on the intro card (default: a demo shop), and
+`--no-cards` leaves both cards out. The video has no voice-over.
 
 The manual **Demo video** workflow (`.github/workflows/demo-video.yml`) does the same on
 GitHub: Actions tab → **Demo video** → **Run workflow**, then download the `demo-video`

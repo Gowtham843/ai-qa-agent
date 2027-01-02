@@ -154,3 +154,10 @@ def test_cards_add_intro_and_outro_and_no_cards_removes_them(tmp_path):
     assert demo.main([str(report), str(plain), "--no-cards"]) == 0
     extra = duration(with_cards) - duration(plain)
     assert abs(extra - (demo.INTRO_SECONDS + demo.OUTRO_SECONDS)) < 0.5
+
+
+def test_intro_names_what_was_tested():
+    default = " ".join(text for text, _, _ in demo.intro_lines())
+    site = " ".join(text for text, _, _ in demo.intro_lines("trulymade.in, a live website"))
+    assert "a demo shop" in default and "trulymade.in, a live website" in site
+    assert "demo shop" not in site
