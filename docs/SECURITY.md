@@ -57,7 +57,8 @@ The **Demo video** workflow records only the bundled sample shop and uses no sec
 
 `web_network_monitor.py` only listens to Playwright events; it cannot allow, delay or
 change a request, so the network guard is unaffected. It never reads headers
-(`Authorization`, `Cookie`, `Set-Cookie`) or bodies. Query-parameter values, URL fragments
+(`Authorization`, `Cookie`, `Set-Cookie`) or request bodies. Response bodies are read only
+when a scenario contains a JSON body assertion (see below) and are never stored in reports. Query-parameter values, URL fragments
 and token-like path segments are redacted, and the same URL redaction is applied to
 `final_url`, blocked-request entries, step errors and console messages.
 
@@ -67,9 +68,9 @@ page displayed. Treat `qa_output/` (gitignored) as potentially sensitive.
 
 ## API assertions
 
-`expect_api_call` and `expect_no_failed_api_calls` only read the monitor's recorded,
-redacted metadata (method, redacted URL, status, timing). They do not read headers or
-bodies, do not intercept or change requests, and do not add network access: a call to an
+`expect_api_call` and `expect_no_failed_api_calls` read the monitor's recorded, redacted
+metadata (method, redacted URL, status, timing). They do not read headers, do not intercept
+or change requests, and do not add network access: a call to an
 origin outside the allow-list is still blocked and is reported as a failure. Path patterns
 use a simple wildcard matcher (no regular expressions, at most 10 `*`, 300 characters), so
 a pattern cannot cause catastrophic backtracking. Step `evidence` is built from the same
@@ -132,3 +133,26 @@ redacted metadata.
 - Do not permit AI auto-approval or auto-merge.
 
 Do not claim sandboxing until it exists and has been tested.
+
+## JSON response-body assertions
+
+- A body is read only for scenarios that contain `json_path`, when the call finishes, and
+  only for calls the network guard already allowed. Size limit: 64 KiB (checked on the wire
+  size and again after reading); larger, non-UTF-8 or unavailable bodies fail the step.
+- The body lives in memory for the duration of the scenario. It is excluded from every
+  serialised model, so it is not in `web_results.json`, the AI digest or logs, and failure
+  messages never include the actual field value (only the path, the expected value and the
+  JSON type found).
+- Residual risks: a response can be small on the wire and large once decompressed (it is
+  still dropped after reading if over the limit, but it is read into memory first);
+  the expected value you write in a scenario is stored in the scenario file and shown in
+  failure messages, so do not put secrets there.
+
+## Scenario isolation
+
+Each scenario gets a new browser context that is closed afterwards (also after failures and
+timeouts), so cookies, HttpOnly cookies, `localStorage`, `sessionStorage` and the cache do
+not leak between scenarios. This is not a security boundary against the page under test
+(see Browser engine), and it says nothing about the application's backend: data created by
+one scenario remains visible to the next and is never deleted by this tool. `{unique}` in a
+`fill` value only helps avoid collisions; it is not cleanup.

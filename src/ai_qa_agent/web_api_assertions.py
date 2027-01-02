@@ -19,14 +19,20 @@ count; the window cannot see intent. Calls without a browser start time (network
 failures) fall back to the time their event arrived; they never satisfy
 ``expect_api_call``, so this only affects which failures are listed in messages.
 
-These assertions check HTTP-level facts only (method, path, status, timing). An HTTP 2xx
-is not proof that the business operation succeeded; response bodies are not read.
+Status, method, path and timing are HTTP-level facts. An HTTP 2xx is not proof that the
+business operation succeeded, so ``expect_api_call`` can also check one JSON field of the
+response body (``json_path`` with ``json_equals`` or ``json_exists``). The body is captured
+only for scenarios that use such a check, is limited to 64 KiB, stays in memory, and is never
+written to a report. Failure messages never contain the actual field value, only what was
+expected and what kind of problem was found.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from .models import ApiRequestOutcome, ApiRequestRecord, ApiStatusClass, WebStep
@@ -103,6 +109,8 @@ def describe_call(record: ApiRequestRecord) -> str:
 class CallMatch:
     record: ApiRequestRecord | None
     candidates: tuple[ApiRequestRecord, ...]  # finished calls with matching method and path
+    # Set when a call matched everything except the JSON body check (last such call).
+    body_problem: str | None = None
 
 
 def started_in_window(record: ApiRequestRecord, since_ms: float | None) -> bool:
@@ -118,6 +126,7 @@ def find_matching_call(
     """First finished call started at/after ``since_ms`` that satisfies every field of ``step``."""
     assert step.path is not None
     candidates = []
+    body_problem: str | None = None
     for record in sorted(records, key=lambda r: r.sequence):
         if record.outcome == ApiRequestOutcome.INCOMPLETE:
             continue
@@ -128,9 +137,13 @@ def find_matching_call(
         if not path_matches(step.path, record_path(record)):
             continue
         candidates.append(record)
-        if _satisfies(record, step):
+        if not _satisfies(record, step):
+            continue
+        problem = check_body(record, step)
+        if problem is None:
             return CallMatch(record=record, candidates=tuple(candidates))
-    return CallMatch(record=None, candidates=tuple(candidates))
+        body_problem = f"#{record.sequence}: {problem}"
+    return CallMatch(record=None, candidates=tuple(candidates), body_problem=body_problem)
 
 
 def _satisfies(record: ApiRequestRecord, step: WebStep) -> bool:
@@ -145,6 +158,72 @@ def _satisfies(record: ApiRequestRecord, step: WebStep) -> bool:
     )
 
 
+_MISSING = object()
+
+
+def _walk_json(data: Any, path: str) -> Any:
+    """Follow ``a.b.0.c``: dict keys, and non-negative list indexes. ``_MISSING`` if absent."""
+    current = data
+    for segment in path.split("."):
+        if isinstance(current, dict):
+            if segment not in current:
+                return _MISSING
+            current = current[segment]
+        elif isinstance(current, list) and segment.isdigit() and int(segment) < len(current):
+            current = current[int(segment)]
+        else:
+            return _MISSING
+    return current
+
+
+def _json_equal(actual: Any, expected: bool | float | str) -> bool:
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return isinstance(expected, bool) and isinstance(actual, bool) and actual == expected
+    if isinstance(expected, int | float):
+        return isinstance(actual, int | float) and actual == expected
+    return isinstance(actual, str) and actual == expected
+
+
+def _json_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int | float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    return "array" if isinstance(value, list) else "object"
+
+
+def check_body(record: ApiRequestRecord, step: WebStep) -> str | None:
+    """None if the step has no body check or it holds; otherwise a short reason (no values)."""
+    if step.json_path is None:
+        return None
+    if record.body_text is None:
+        return f"response body not available ({record.body_note or 'not captured'})"
+    try:
+        data = json.loads(record.body_text)
+    except (ValueError, RecursionError):
+        return "response body is not valid JSON"
+    actual = _walk_json(data, step.json_path)
+    if step.json_exists is not None:
+        present = actual is not _MISSING
+        if present == step.json_exists:
+            return None
+        return (
+            f"field '{step.json_path}' is missing"
+            if step.json_exists
+            else f"field '{step.json_path}' exists but was expected to be absent"
+        )
+    if actual is _MISSING:
+        return f"field '{step.json_path}' is missing"
+    assert step.json_equals is not None
+    if _json_equal(actual, step.json_equals):
+        return None
+    return f"field '{step.json_path}' (a {_json_type(actual)}) does not equal the expected value"
+
+
 def describe_expectation(step: WebStep) -> str:
     parts = [step.method.value if step.method else "any method", step.path or ""]
     if step.status is not None:
@@ -153,6 +232,11 @@ def describe_expectation(step: WebStep) -> str:
         parts.append(f"status {step.status_class.value}")
     if step.max_duration_ms is not None:
         parts.append(f"within {step.max_duration_ms} ms")
+    if step.json_path is not None:
+        if step.json_exists is not None:
+            parts.append(f"json {step.json_path} {'exists' if step.json_exists else 'absent'}")
+        else:
+            parts.append(f"json {step.json_path} == {json.dumps(step.json_equals)}")
     return " ".join(parts)
 
 

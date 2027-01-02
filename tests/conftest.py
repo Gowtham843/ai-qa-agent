@@ -9,7 +9,7 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
 
 def _build_test_app():
@@ -107,6 +107,50 @@ _API_TIMING_PAGE = """<!DOCTYPE html><html><head><title>API timing</title></head
   onclick="setTimeout(function () { fetch('/test/api/error'); }, 200)">delayed fail</button>
 </body></html>"""
 
+# Test-only page for JSON body assertions. Each button fetches one body shape and shows
+# "done" only after the body was read, so the call has finished when the test checks.
+_BODY_PAGE = """<!DOCTYPE html><html><head><title>Body checks</title></head><body>
+<button id="json" onclick="go('/test/api/json')">json</button>
+<button id="text" onclick="go('/test/api/text')">text</button>
+<button id="big" onclick="go('/test/api/big')">big</button>
+<button id="post" onclick="go('/test/api/json', {method: 'POST'})">post</button>
+<p id="out">idle</p>
+<script>
+function go(url, opts) {
+  fetch(url, opts).then(function (r) { return r.text(); })
+    .then(function () { document.getElementById('out').textContent = 'done'; });
+}
+</script></body></html>"""
+
+# Browser-state pages for isolation tests: one writes state, one reports what it can see.
+_STATE_SET_PAGE = """<!DOCTYPE html><html><head><title>Set state</title></head><body>
+<script>
+document.cookie = 'visible=cookie-from-scenario; path=/';
+localStorage.setItem('k', 'local-from-scenario');
+sessionStorage.setItem('k', 'session-from-scenario');
+</script><p id="set">state written</p></body></html>"""
+
+_STATE_READ_PAGE = """<!DOCTYPE html><html><head><title>Read state</title></head><body>
+<p id="state">loading</p>
+<script>
+const seen = 'cookie=' + (document.cookie || 'none') +
+  '|local=' + (localStorage.getItem('k') || 'none') +
+  '|session=' + (sessionStorage.getItem('k') || 'none');
+fetch('/test/state/server-cookies').then(r => r.text()).then(function (names) {
+  document.getElementById('state').textContent = seen + '|server=' + (names || 'none');
+});
+</script></body></html>"""
+
+_BACKEND_FORM_PAGE = """<!DOCTYPE html><html><head><title>Order form</title></head><body>
+<input id="name"><button id="save" onclick="save()">save</button><p id="out">idle</p>
+<script>
+function save() {
+  const v = encodeURIComponent(document.getElementById('name').value);
+  fetch('/test/backend/orders/' + v, {method: 'POST'}).then(function (r) { return r.text(); })
+    .then(function () { document.getElementById('out').textContent = 'saved'; });
+}
+</script></body></html>"""
+
 _ISOLATION_PAGE = """<!DOCTYPE html><html><head><title>Isolation {name}</title></head><body>
 <script>fetch('/test/api/only-{name}').then(function(r){return r.text();}).then(function(){
 const p=document.createElement('p');
@@ -123,6 +167,60 @@ def _add_api_routes(test_app: FastAPI) -> None:
     @test_app.get("/test/isolation/{name}", response_class=HTMLResponse)
     def isolation_page(name: str):
         return _ISOLATION_PAGE.replace("{name}", name if name in ("a", "b") else "x")
+
+    @test_app.get("/test/state/set", response_class=HTMLResponse)
+    def state_set():
+        response = HTMLResponse(_STATE_SET_PAGE)
+        response.set_cookie("server_only", "http-only-value", httponly=True)
+        return response
+
+    @test_app.get("/test/state/read", response_class=HTMLResponse)
+    def state_read():
+        return _STATE_READ_PAGE
+
+    @test_app.get("/test/state/server-cookies", response_class=PlainTextResponse)
+    def state_server_cookies(request: Request):
+        return ",".join(sorted(request.cookies))
+
+    # Backend state on purpose: browser-context isolation cannot isolate this.
+    backend_orders: list[str] = []
+
+    @test_app.post("/test/backend/orders/{name}")
+    def backend_add(name: str):
+        backend_orders.append(name)
+        return {"stored": len(backend_orders)}
+
+    @test_app.get("/test/backend/form", response_class=HTMLResponse)
+    def backend_form():
+        return _BACKEND_FORM_PAGE
+
+    @test_app.get("/test/backend/orders", response_class=PlainTextResponse)
+    def backend_list():
+        return ",".join(backend_orders) or "empty"
+
+    @test_app.get("/test/body-page", response_class=HTMLResponse)
+    def body_page():
+        return _BODY_PAGE
+
+    @test_app.api_route("/test/api/json", methods=["GET", "POST"])
+    def api_json():
+        return {
+            "status": "accepted",
+            "count": 3,
+            "price": 49.5,
+            "paid": True,
+            "note": None,
+            "token": "SECRET-BODY-VALUE-123",  # pragma: allowlist secret (synthetic)
+            "items": [{"id": 7, "name": "Keyboard"}],
+        }
+
+    @test_app.get("/test/api/text", response_class=PlainTextResponse)
+    def api_text():
+        return "not json at all"
+
+    @test_app.get("/test/api/big")
+    def api_big():
+        return {"status": "accepted", "padding": "x" * 200_000}
 
     @test_app.get("/test/api/ok")
     def api_ok():

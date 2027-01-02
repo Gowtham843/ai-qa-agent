@@ -7,7 +7,9 @@ What is recorded per request: scenario ID, method, redacted endpoint, resource t
 outcome, HTTP status (when a response arrived), duration, failure text and a timestamp.
 
 What is never recorded: request or response headers (so no Authorization or Cookie
-values), bodies, and query-parameter values. Redaction happens when a record is created,
+values), request bodies, and query-parameter values. Response bodies are read only when the
+scenario contains a JSON body assertion (``capture_bodies=True``): at most ``MAX_BODY_BYTES``
+per call, held in memory for the assertion, and never serialised into a report. Redaction happens when a record is created,
 so secrets are never held in memory by the monitor, let alone written to a report.
 
 An ``http_response`` outcome only means the server answered. A 200 says nothing about
@@ -29,6 +31,7 @@ from .models import MAX_WEB_URL_LENGTH, ApiRequestOutcome, ApiRequestRecord
 API_RESOURCE_TYPES = frozenset({"fetch", "xhr"})
 MAX_API_RECORDS_PER_SCENARIO = 200
 MAX_FAILURE_LENGTH = 300
+MAX_BODY_BYTES = 64 * 1024
 REDACTED = "[REDACTED]"
 BLOCKED_BY_CLIENT = "net::ERR_BLOCKED_BY_CLIENT"
 
@@ -124,8 +127,12 @@ class ApiMonitor:
         max_records: int = MAX_API_RECORDS_PER_SCENARIO,
         monotonic: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
+        capture_bodies: bool = False,
     ) -> None:
         self.scenario_id = scenario_id
+        self._capture_bodies = capture_bodies
+        # sequence -> (text or None, note or None); in memory only
+        self._bodies: dict[int, tuple[str | None, str | None]] = {}
         self._max_records = max_records
         self._monotonic = monotonic
         self._wall_clock = wall_clock
@@ -181,6 +188,8 @@ class ApiMonitor:
             if pending is None:
                 return
             self._remember_browser_start(pending, request)
+            if self._capture_bodies:
+                self._bodies[pending.sequence] = self._read_body(request)
             self._finish(pending, ApiRequestOutcome.HTTP_RESPONSE, failure=None)
 
     def _remember_browser_start(self, pending: _Pending, request: Any) -> None:
@@ -189,6 +198,25 @@ class ApiMonitor:
             start = float(request.timing["startTime"])
             if start > 0:
                 self._browser_start_ms[pending.sequence] = start
+
+    @staticmethod
+    def _read_body(request: Any) -> tuple[str | None, str | None]:
+        """Bounded, best-effort read of the response body as UTF-8 text."""
+        try:
+            size = request.sizes().get("responseBodySize", -1)
+            if isinstance(size, int) and size > MAX_BODY_BYTES:
+                return None, f"response larger than {MAX_BODY_BYTES} bytes"
+            response = request.response()
+            if response is None:
+                return None, "no response object"
+            data = response.body()
+            if len(data) > MAX_BODY_BYTES:
+                return None, f"response larger than {MAX_BODY_BYTES} bytes"
+            return data.decode("utf-8"), None
+        except UnicodeDecodeError:
+            return None, "response is not UTF-8 text"
+        except Exception:  # noqa: BLE001 - body gone after navigation, browser closing, ...
+            return None, "response body was not available"
 
     def on_request_failed(self, request: Any) -> None:
         with contextlib.suppress(Exception):
@@ -222,6 +250,7 @@ class ApiMonitor:
         if failure is not None and len(failure) > MAX_FAILURE_LENGTH:
             failure = failure[: MAX_FAILURE_LENGTH - 3] + "..."
         started_at_ms = self._browser_start_ms.get(pending.sequence, pending.arrived_ms)
+        body_text, body_note = self._bodies.get(pending.sequence, (None, None))
         return ApiRequestRecord(
             scenario_id=self.scenario_id,
             sequence=pending.sequence,
@@ -235,4 +264,6 @@ class ApiMonitor:
             blocked_by_policy=failure is not None and BLOCKED_BY_CLIENT in failure,
             timestamp=_utc_iso(started_at_ms / 1000),
             started_at_ms=started_at_ms,
+            body_text=body_text,
+            body_note=body_note,
         )
