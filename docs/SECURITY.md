@@ -20,6 +20,7 @@ test fixtures or example files. Tests use synthetic values only.
 | Phase 1 pipeline (`python -m ai_qa_agent`) | `python -m pytest -q` in the current directory, as your user | The project's test code runs with your permissions |
 | Browser engine (`web_cli`, `web_executor`) | Headless Chromium loading the target site | The site's JavaScript runs; network guard is best-effort |
 | Optional AI planning (`planner.py`) | An HTTPS request to OpenRouter with your key | The diff and criteria leave your machine |
+| Optional failure explanations (`failure_explainer.py`) | An HTTPS request to OpenRouter with your key | A redacted digest of failed scenarios leaves your machine |
 
 ## Phase 1 executor
 
@@ -74,6 +75,26 @@ redacted metadata.
 - The diff and acceptance criteria are sent to a third-party API.
 - Diffs and criteria are treated as untrusted data in the prompt, and the model output is
   schema-validated. The resulting plan is never executed and never counts as a test result.
+
+## Optional AI failure explanations
+
+- Off by default; runs only with `--explain-failures` (or the standalone command) and the
+  user's own `OPENROUTER_API_KEY`. Runs after the deterministic report is written and
+  cannot change results, the JSON report or the web CLI's exit code.
+- Sends only a digest of failed scenarios: failing step and error, up to 3 preceding
+  steps, API call metadata without host or query, and counts. Limits: 10 scenarios,
+  10 API calls each, 12,000 characters; output is capped at 1,500 tokens.
+- Redaction before sending: URL hosts, queries and fragments; bearer tokens, JWTs and long
+  token-like strings; `key=value` secrets; email addresses; numbers of 7+ digits. Console
+  messages are reduced to a count. Headers, cookies and bodies are never captured.
+- Residual risk: step error messages and scenario names can contain text from your
+  scenario files (selectors, expected text) and short identifiers that no pattern
+  recognises. Do not put personal or customer data in scenarios you explain with AI.
+- The report digest is sent as data, the prompt forbids following instructions inside it,
+  and output is schema-validated; statements citing unknown evidence are removed. Model
+  text is Markdown-escaped before it is written, so it cannot add links, images or HTML.
+- Provider errors and timeouts are contained; the explanation becomes an "unavailable"
+  note.
 
 ## GitHub Actions policy
 
