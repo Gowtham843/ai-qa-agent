@@ -75,20 +75,23 @@ def _add_scroll_routes(test_app: FastAPI) -> None:
 
 # The API page runs its own fixed script (part of the app under test, not scenario data).
 # The closed port for the connection-refused call comes from the page's query string.
+# "done" appears only after every response body has been read (a fetch() promise resolves
+# when headers arrive, before the body finishes), so finished calls are really finished.
 _API_PAGE = """<!DOCTYPE html><html><head><title>API page</title></head><body>
 <p>Loading API data</p><script>
 const closed = new URLSearchParams(location.search).get('closed');
 const blockedOrigin = location.origin.replace('127.0.0.1', 'localhost');
 function xhr(url){return new Promise(function(resolve){const r=new XMLHttpRequest();
   r.open('GET',url);r.onloadend=resolve;r.send();});}
+function call(url, options){return fetch(url, options).then(function(r){return r.text();});}
 Promise.allSettled([
-  fetch('/test/api/ok?token=secret-token-123&page=2',
-        {headers:{'Authorization':'Bearer sekrit-bearer-value'}}),
+  call('/test/api/ok?token=secret-token-123&page=2',
+       {headers:{'Authorization':'Bearer sekrit-bearer-value'}}),
   xhr('/test/api/error'),
-  fetch('/test/api/slow', {method:'POST', body:'password=hunter2'}),
-  fetch('/test/api/item/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlMTIz'), // pragma: allowlist secret (synthetic)
-  closed ? fetch('http://127.0.0.1:' + closed + '/refused', {mode:'no-cors'}) : null,
-  fetch(blockedOrigin + '/test/api/ok?token=secret-token-123', {mode:'no-cors'}),
+  call('/test/api/slow', {method:'POST', body:'password=hunter2'}),
+  call('/test/api/item/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlMTIz'), // pragma: allowlist secret (synthetic)
+  closed ? call('http://127.0.0.1:' + closed + '/refused', {mode:'no-cors'}) : null,
+  call(blockedOrigin + '/test/api/ok?token=secret-token-123', {mode:'no-cors'}),
 ]).then(function(){const p=document.createElement('p');p.id='done';
   p.textContent='API calls finished';document.body.appendChild(p);});
 </script></body></html>"""
@@ -105,7 +108,8 @@ _API_TIMING_PAGE = """<!DOCTYPE html><html><head><title>API timing</title></head
 </body></html>"""
 
 _ISOLATION_PAGE = """<!DOCTYPE html><html><head><title>Isolation {name}</title></head><body>
-<script>fetch('/test/api/only-{name}').then(function(){const p=document.createElement('p');
+<script>fetch('/test/api/only-{name}').then(function(r){return r.text();}).then(function(){
+const p=document.createElement('p');
 p.textContent='done {name}';document.body.appendChild(p);});</script></body></html>"""
 
 
