@@ -55,6 +55,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--navigation-timeout-ms", type=int, default=15_000)
     parser.add_argument("--action-timeout-ms", type=int, default=5_000)
     parser.add_argument("--scenario-timeout-ms", type=int, default=60_000)
+    parser.add_argument(
+        "--explain-failures",
+        action="store_true",
+        help="After the run, ask an AI model (your own OPENROUTER_API_KEY) to explain "
+        "failures in failure_explanation.md. Off by default; never changes results.",
+    )
+    parser.add_argument("--explain-timeout", type=float, default=45.0,
+                        help="Seconds to wait for the AI explanation (5 to 120).")
     args = parser.parse_args(argv)
 
     try:
@@ -108,6 +116,19 @@ def main(argv: list[str] | None = None) -> int:
         f"({api.api_http_error_responses} HTTP error responses, "
         f"{api.api_network_failures} network failures). Results: {out_path}"
     )
+    if args.explain_failures:
+        # Runs after the deterministic report is written; cannot change results or exit code.
+        from .failure_explainer import explain_report_sync, write_explanation
+
+        timeout = min(max(args.explain_timeout, 5.0), 120.0)
+        outcome = explain_report_sync(report.model_dump(mode="json"), timeout=timeout)
+        try:
+            explanation_path = write_explanation(outcome, args.output_dir)
+        except OSError as exc:
+            print(f"warning: could not write the AI explanation: {exc}", file=sys.stderr)
+        else:
+            print(f"AI explanation {outcome.status}: {explanation_path}"
+                  + (f" ({outcome.reason})" if outcome.reason else ""))
     return 0 if all(r.passed for r in results) else 1
 
 

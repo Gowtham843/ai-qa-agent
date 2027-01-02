@@ -10,6 +10,9 @@ based only on real runner evidence.
   `qa_report.md` + `qa_result.json`.
 - **Web QA engine (optional):** declarative scenarios in headless Chromium with a network
   guard, passive API monitoring, failure screenshots and a versioned `web_results.json`.
+- **AI failure explanations (optional):** `--explain-failures` asks an OpenRouter model,
+  with *your own* API key, to explain failed scenarios in `failure_explanation.md`. It never
+  changes pass/fail or `web_results.json`.
 - **AI planning (optional, library only):** `create_plan()` asks an OpenRouter model for a
   scenario plan using *your own* API key. It is not wired into either CLI yet.
 
@@ -277,8 +280,8 @@ contain page content, so review them before sharing.
 
 ## Optional AI configuration
 
-AI planning is optional and off by default; nothing in the CLIs calls it. To try the
-library function with your own [OpenRouter](https://openrouter.ai/) key:
+All AI features are optional and off by default, and need your own
+[OpenRouter](https://openrouter.ai/) key. Without a key everything else works unchanged.
 
 ```bash
 # Required. Typing the key at a hidden prompt keeps it out of your shell history.
@@ -290,6 +293,52 @@ export OPENROUTER_BASE_URL="https://openrouter.ai/api/v1"   # optional, this is 
 `.env.example` lists the same variables. The project does **not** load `.env` files
 automatically; to use one, copy it to `.env` (already gitignored) and load it into your
 shell, for example `set -a; source .env; set +a`.
+
+### AI failure explanations
+
+After a browser QA run, an LLM can explain the failures: what happened, where, which UI
+step or API was involved, the supporting evidence, possible causes and what to check next.
+
+```bash
+# During a run (the explanation is written after web_results.json):
+python -m ai_qa_agent.web_cli --url http://127.0.0.1:8000/shop/api-demo --allow-localhost \
+  --scenarios examples/sample_shop_api_assertions.json --output-dir qa_output/web \
+  --explain-failures
+
+# For an existing report:
+python -m ai_qa_agent.failure_explainer --report qa_output/web/web_results.json
+```
+
+Output: `failure_explanation.md` next to `web_results.json`. Options: `--explain-timeout`
+(web CLI) or `--timeout` (standalone), in seconds, 5 to 120, default 45.
+
+How it stays trustworthy:
+
+- **Pass/fail never depends on AI.** The explanation runs after the deterministic report is
+  written; it cannot change `web_results.json` or the exit code. If every scenario passed,
+  nothing is sent.
+- **Evidence, not invention.** Each fact sent has an evidence ID (for example
+  `scenario-03/api0`). The model returns no free text: only facts, *possible causes*
+  (confidence `low` or `medium` only) and *suggested next steps*, each citing evidence IDs.
+  Output is schema-validated; items citing unknown IDs are removed and counted in the file;
+  invalid, uncited or over-confident output is rejected. Where the failure happened, the
+  runner's error and the failing API calls are written from the report, not by the model,
+  and every cited ID is printed with its actual evidence so each statement can be checked.
+- **Failure-safe.** A missing key, provider error, timeout or invalid output writes an
+  "explanation unavailable" note. The standalone command exits `1` in that case (`2` for
+  an unreadable report); the web CLI's exit code still reflects only the test results.
+
+What is sent (only for failed scenarios, at most 10 scenarios, 10 API calls each and
+12,000 characters): the failing step and its error, up to 3 preceding steps, API call
+metadata (method, path without host or query, status, outcome, duration, whether the
+origin was allowed) and counts. Text is redacted again before sending: URL hosts, queries
+and fragments, bearer tokens, JWTs and long token-like strings, `key=value` secrets,
+email addresses and numbers of 7+ digits. Console messages are sent as a count only.
+Headers, cookies and request/response bodies are never recorded, so they cannot be sent.
+Scenario names and step error messages (which can quote selectors and expected text from
+your scenarios) are sent after redaction; keep personal data out of scenario files.
+
+### AI planning (library only)
 
 ```python
 import asyncio
@@ -358,7 +407,8 @@ This project is **not** a security sandbox. In short:
 - API monitoring never reads headers or bodies and redacts query values, fragments and
   token-like path segments, but short secrets in paths and text a page writes to the
   console can still appear in reports.
-- Optional AI planning sends the diff to a third party.
+- Optional AI planning sends the diff to a third party; optional failure explanations
+  send a redacted digest of failed scenarios to a third party.
 
 Details, and how to report a vulnerability, are in [`docs/SECURITY.md`](docs/SECURITY.md).
 
@@ -369,6 +419,7 @@ Details, and how to report a vulnerability, are in [`docs/SECURITY.md`](docs/SEC
 | `src/ai_qa_agent/pipeline.py`, `__main__.py` | Phase 1 pipeline and CLI |
 | `diff_analyzer.py`, `offline_planner.py`, `executor.py`, `pytest_summary.py`, `reporter.py` | Phase 1 steps |
 | `planner.py`, `provider.py` | Optional AI planning (OpenRouter client) |
+| `failure_explainer.py` | Optional AI explanations of failed runs (`failure_explanation.md`) |
 | `models.py` | Pydantic models for all inputs and results |
 | `web_policy.py` | Origin allow-list and private/metadata address blocking |
 | `web_executor.py` | Runs web scenarios in Playwright |
