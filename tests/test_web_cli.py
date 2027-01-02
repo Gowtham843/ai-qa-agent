@@ -47,7 +47,7 @@ def test_cli_json_report_structure_and_screenshot_references(live_server, tmp_pa
     assert exit_code == 1
     report = json.loads((out / "web_results.json").read_text())
 
-    assert report["schema_version"] == "1.2"
+    assert report["schema_version"] == "1.3"
     assert report["report_type"] == "web_qa"
     assert len(report["run_id"]) == 32
     assert report["status"] == "failed"
@@ -188,3 +188,16 @@ def test_explanation_write_error_does_not_change_exit_code(live_server, tmp_path
     out = tmp_path / "web"
     assert _failing_run(live_server, out, "--explain-failures") == 1
     assert (out / "web_results.json").exists()
+
+
+def test_cli_record_video_puts_relative_video_paths_in_the_report(live_server, tmp_path):
+    out = tmp_path / "web"
+    exit_code = main([
+        "--url", f"{live_server}/", "--allow-localhost", "--output-dir", str(out),
+        "--record-video", str(out / "videos"), "--slow-mo-ms", "20",
+    ])
+    assert exit_code == 0
+    report = json.loads((out / "web_results.json").read_text())
+    paths = [s["video_path"] for s in report["results"]]
+    assert paths == ["videos/scenario-01.webm", "videos/scenario-02.webm"]
+    assert all((out / p).is_file() for p in paths)

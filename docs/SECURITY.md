@@ -46,6 +46,13 @@ opt-in). Remaining gaps:
   default, needed in many containers).
 - No CPU or memory limits, and no separate OS user or container.
 
+## Demo recordings
+
+`--record-video` records the browser tab only (page content), off by default. Like
+screenshots, recordings show whatever the tested pages display, so treat them as
+potentially sensitive and only record applications and data you are willing to publish.
+The **Demo video** workflow records only the bundled sample shop and uses no secrets.
+
 ## API monitoring and reports
 
 `web_network_monitor.py` only listens to Playwright events; it cannot allow, delay or
@@ -102,12 +109,12 @@ redacted metadata.
 
 ## GitHub Actions policy
 
-- The CI workflow runs only on `workflow_dispatch` (started manually by someone with write
-  access). It has no `push`, `pull_request` or `pull_request_target` triggers, so code from
+- Both workflows (CI and Demo video) run only on `workflow_dispatch` (started manually by
+  someone with write access). It has no `push`, `pull_request` or `pull_request_target` triggers, so code from
   forks never runs in this repository's Actions automatically.
 - Token permissions are `contents: read`; `actions/checkout` runs with
   `persist-credentials: false`.
-- The workflow references no secrets; the test suite is deterministic and needs none.
+- The workflows reference no secrets; the test suite and the demo need none.
 - Third-party actions are pinned to full commit SHAs.
 
 ## Before PR automation is enabled

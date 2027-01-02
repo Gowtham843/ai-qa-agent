@@ -339,3 +339,39 @@ def test_blocked_urls_and_errors_are_redacted(live_server, tmp_path):
     assert "token=[REDACTED]" in error  # Playwright's message quotes the URL; it is redacted
     assert "SECRET-IN-URL" not in result.model_dump_json()
     assert any(entry.startswith(f"{other}/") for entry in result.blocked_requests)
+
+
+# -- optional tab recording (demo aid) ------------------------------------------------------
+
+
+def test_video_recording_is_off_by_default(live_server, tmp_path):
+    config = _config(live_server, tmp_path)
+    assert config.video_dir is None and config.slow_mo_ms == 0
+    result = _run_one(
+        _scenario("no video", {"action": "goto", "url": f"{live_server}/"}), config
+    )
+    assert result.video_path is None
+
+
+def test_each_scenario_records_a_tab_video(live_server, tmp_path):
+    videos = tmp_path / "videos"
+    results = run_web_scenarios(
+        [
+            _scenario("first", {"action": "goto", "url": f"{live_server}/"}),
+            _scenario("second", {"action": "goto", "url": f"{live_server}/shop/products/1"},
+                      {"action": "click", "selector": "#nope"}),
+        ],
+        _config(live_server, tmp_path, video_dir=videos, slow_mo_ms=50, action_timeout_ms=300),
+    )
+    assert [Path(r.video_path).name for r in results] == ["scenario-01.webm", "scenario-02.webm"]
+    for result in results:
+        data = Path(result.video_path).read_bytes()
+        assert len(data) > 1000 and data[:4] == b"\x1a\x45\xdf\xa3"  # WebM/Matroska header
+    assert sorted(p.name for p in videos.iterdir()) == ["scenario-01.webm", "scenario-02.webm"]
+    assert not results[1].passed  # recording does not change results
+
+
+@pytest.mark.parametrize("slow_mo", [-1, 2001])
+def test_slow_mo_is_bounded(live_server, tmp_path, slow_mo):
+    with pytest.raises(ValidationError):
+        _config(live_server, tmp_path, slow_mo_ms=slow_mo)

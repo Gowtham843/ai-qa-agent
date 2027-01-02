@@ -118,6 +118,31 @@ failure with a screenshot, add `--selector "#missing"`.
   by default. Private-network and cloud-metadata addresses are always blocked.
 - Timeouts: `--navigation-timeout-ms`, `--action-timeout-ms`, `--scenario-timeout-ms`.
 
+### Recording a demo video (optional)
+
+`--record-video DIR` records one video per scenario of the **browser tab only** (Playwright
+page video: no desktop, terminal or other windows), and `--slow-mo-ms N` (0 to 2000) slows
+every browser operation so viewers can follow. Both are off by default and do not change
+results. Recordings use a 960x540 viewport; the report gets a `video_path` per scenario
+(schema `1.3`).
+
+```bash
+python -m ai_qa_agent.web_cli --url http://127.0.0.1:8000/shop/api-demo --allow-localhost \
+  --scenarios examples/demo_video.json --output-dir qa_output/web \
+  --record-video qa_output/web/videos --slow-mo-ms 500 --action-timeout-ms 2000
+python scripts/build_demo_video.py qa_output/web/web_results.json qa_output/demo.mp4
+```
+
+`scripts/build_demo_video.py` (needs ffmpeg with libx264) joins the recordings into one
+1920x1080 MP4 with captions taken from the report: each scenario's name and real
+PASS/FAIL, plus the runner's error line for failed scenarios. `examples/demo_video.json`
+includes one scenario that **fails on purpose** (it expects HTTP 201 from checkout, which
+returns 200) to show failure evidence, so that run exits with code 1.
+
+The manual **Demo video** workflow (`.github/workflows/demo-video.yml`) does the same on
+GitHub: Actions tab → **Demo video** → **Run workflow**, then download the `demo-video`
+artifact (MP4, report and screenshots; kept 7 days).
+
 ### Writing scenarios
 
 A scenario file is a JSON list; see `examples/sample_shop_checkout.json`. The first step
@@ -249,10 +274,11 @@ nearest calls that were seen instead.
 
 ### Reports and screenshots
 
-`<output-dir>/web_results.json` (schema `1.2`; `1.2` added the optional step `evidence`):
+`<output-dir>/web_results.json` (schema `1.3`; `1.2` added the optional step `evidence`, `1.3` the optional scenario
+`video_path`):
 
 ```text
-schema_version      "1.2"
+schema_version      "1.3"
 report_type         "web_qa"
 run_id              random hex ID for this run
 generated_at        UTC timestamp
@@ -269,7 +295,7 @@ results[]           one entry per scenario:
   steps[]           index, action, status (passed/failed/not_executed), error,
                     duration_ms, screenshot_path, evidence (API assertions only)
   api_requests[]    records as shown above
-  console_errors[], blocked_requests[], screenshot_path, api_requests_dropped
+  console_errors[], blocked_requests[], screenshot_path, video_path, api_requests_dropped
 ```
 
 Screenshots are saved as `<output-dir>/screenshots/<NN>-<scenario-name>-step<N>.png`, one
@@ -427,8 +453,9 @@ Details, and how to report a vulnerability, are in [`docs/SECURITY.md`](docs/SEC
 | `web_api_assertions.py` | Matching rules for `expect_api_call` / `expect_no_failed_api_calls` |
 | `web_offline_planner.py` | Deterministic page checks |
 | `web_report.py`, `web_cli.py` | `web_results.json` and the browser CLI |
+| `scripts/build_demo_video.py` | Joins tab recordings into a captioned demo MP4 (tooling) |
 | `sample_shop_api/` | Deterministic demo app (JSON API + HTML pages) |
-| `examples/` | Example scenario files (checkout flow, API assertions) |
+| `examples/` | Example scenario files (checkout flow, API assertions, demo video) |
 | `tests/` | Unit and browser tests |
 
 ## Principles

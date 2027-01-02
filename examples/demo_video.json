@@ -1,0 +1,35 @@
+[
+  {
+    "name": "Checkout a keyboard through the HTML form",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/products/1"},
+      {"action": "expect_status", "status": 200},
+      {"action": "expect_text", "selector": "[data-testid=product-name]", "text": "Keyboard"},
+      {"action": "fill", "selector": "#quantity", "value": "2"},
+      {"action": "click", "selector": "#checkout-button"},
+      {"action": "expect_text", "selector": "[data-testid=order-total]", "text": "$99.98"}
+    ]
+  },
+  {
+    "name": "Checkout API returns 2xx and the page confirms the order",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/api-demo"},
+      {"action": "click", "selector": "#load-product"},
+      {"action": "expect_api_call", "method": "GET", "path": "/products/*", "status": 200},
+      {"action": "click", "selector": "#buy"},
+      {"action": "expect_api_call", "method": "POST", "path": "/checkout", "status_class": "2xx"},
+      {"action": "expect_text", "selector": "#api-result", "text": "Order accepted"},
+      {"action": "expect_no_failed_api_calls"}
+    ]
+  },
+  {
+    "name": "Intentional failure: expects HTTP 201, checkout returns 200",
+    "description": "Fails on purpose to show failure evidence (API calls, error, screenshot).",
+    "steps": [
+      {"action": "goto", "url": "http://127.0.0.1:8000/shop/api-demo"},
+      {"action": "click", "selector": "#buy"},
+      {"action": "expect_api_call", "method": "POST", "path": "/checkout", "status": 201},
+      {"action": "expect_text", "selector": "#api-result", "text": "Order accepted"}
+    ]
+  }
+]
